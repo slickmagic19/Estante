@@ -202,6 +202,12 @@ fn extract_chapter(raw: &str) -> (Option<String>, Vec<String>) {
     (heading, paragraphs)
 }
 
+/// Extract readable paragraphs from a standalone HTML document (used by the
+/// MOBI reader, whose content is HTML). The leading heading is dropped.
+pub(crate) fn html_paragraphs(raw: &str) -> Vec<String> {
+    extract_chapter(raw).1
+}
+
 /// Split a chapter's paragraphs into readable "pages" sized for a viewport.
 /// This is a cheap, deterministic estimate used for the progress indicator and
 /// page slider; the reader itself renders continuously.

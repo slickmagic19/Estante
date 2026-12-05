@@ -4,12 +4,16 @@ use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReaderError {
-    #[error("Only EPUB and PDF books can be read in Estante right now (this is a {0} file).")]
+    #[error("Estante can’t read this file format (this is a {0} file).")]
     Unsupported(String),
     #[error("Could not open this EPUB: {0}")]
     Epub(#[from] EpubError),
     #[error("Could not open this PDF: {0}")]
     Pdf(#[from] crate::pdf_reader::PdfError),
+    #[error("Could not open this MOBI: {0}")]
+    Mobi(String),
+    #[error("Could not open this file: {0}")]
+    Parse(String),
 }
 
 /// File name (without extension) of a library entry, used to recognise parsers
@@ -36,6 +40,11 @@ impl ReaderSession {
         let mut book = match format.as_str() {
             "epub" => epub_reader::open(&entry.file_path)?,
             "pdf" => crate::pdf_reader::open(&entry.file_path)?,
+            "mobi" | "azw" | "azw3" | "prc" => {
+                crate::mobi_reader::open(&entry.file_path).map_err(ReaderError::Mobi)?
+            }
+            "fb2" => crate::fb2_reader::open(&entry.file_path).map_err(ReaderError::Parse)?,
+            "txt" | "text" => crate::txt_reader::open(&entry.file_path).map_err(ReaderError::Parse)?,
             _ => {
                 let shown = if entry.format.trim().is_empty() {
                     "unknown".to_string()
@@ -248,10 +257,10 @@ mod tests {
 
     #[test]
     fn non_supported_format_is_rejected_before_touching_the_filesystem() {
-        let entry = BookEntry::new("MOBI", "Someone", "MOBI", "/does/not/exist.mobi");
+        let entry = BookEntry::new("Image", "Someone", "DJVU", "/does/not/exist.djvu");
         let error = ReaderSession::open(&entry).unwrap_err();
         assert!(matches!(error, ReaderError::Unsupported(_)));
-        assert!(error.to_string().contains("MOBI"));
+        assert!(error.to_string().contains("DJVU"));
     }
 
     #[test]

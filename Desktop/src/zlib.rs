@@ -6,11 +6,19 @@ const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 const LOGIN_PATH: &str = "/eapi/user/login";
 const SEARCH_PATH: &str = "/eapi/book/search";
 
+/// Public mirrors tried, in order, when the configured domain cannot be
+/// reached. A blocked or dead mirror therefore does not make signing in
+/// impossible; the configured domain is always attempted first.
+const FALLBACK_DOMAINS: [&str; 3] =
+    ["https://z-library.sk", "https://z-library.ec", "https://1lib.sk"];
+
 #[derive(Debug, Clone, Default)]
 pub struct SearchOptions {
     pub page: i32,
     pub count: i32,
     pub extensions: Vec<String>,
+    /// Language codes (e.g. "english") passed as `languages[]`.
+    pub languages: Vec<String>,
     pub exact: bool,
 }
 
@@ -64,6 +72,8 @@ impl ZlibClient {
     pub fn new(domain: impl Into<String>, email: impl Into<String>, password: impl Into<String>) -> Self {
         let http = reqwest::Client::builder()
             .user_agent(USER_AGENT)
+            .connect_timeout(std::time::Duration::from_secs(8))
+            .timeout(std::time::Duration::from_secs(30))
             .build()
             .expect("http client");
         Self {
@@ -165,42 +175,70 @@ impl ZlibClient {
         if self.email.is_empty() || self.password.is_empty() {
             return Err(ZlibError::LoginFailed("missing email or password".into()));
         }
-        let url = format!("{}{}", self.domain, LOGIN_PATH);
-        let resp = self
-            .http
-            .post(&url)
-            .form(&[
-                ("email", self.email.as_str()),
-                ("password", self.password.as_str()),
-            ])
-            .send()
-            .await?;
-        let parsed: LoginResponse = resp.json().await?;
-        if parsed.success != 1 {
-            return Err(ZlibError::LoginFailed(if parsed.error.is_empty() {
-                "login rejected".into()
+        let mut last_network: Option<ZlibError> = None;
+        for domain in login_candidates(&self.domain) {
+            let url = format!("{domain}{LOGIN_PATH}");
+            let sent = self
+                .http
+                .post(&url)
+                .header("source", "android")
+                .header("Accept", "application/json")
+                .form(&[
+                    ("email", self.email.as_str()),
+                    ("password", self.password.as_str()),
+                ])
+                .send()
+                .await;
+            let resp = match sent {
+                Ok(resp) => resp,
+                Err(error) => {
+                    // This mirror could not be reached; remember why and try the next.
+                    last_network = Some(ZlibError::Network(error));
+                    continue;
+                }
+            };
+            // A reachable host that does not answer with JSON (a parked or seized
+            // domain, a captive portal) is treated like an unreachable mirror.
+            let parsed: LoginResponse = match resp.json().await {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    last_network = Some(ZlibError::Network(error));
+                    continue;
+                }
+            };
+            if parsed.success != 1 {
+                // The server answered and rejected the credentials; trying other
+                // mirrors would only repeat the same rejection.
+                return Err(ZlibError::LoginFailed(if parsed.error.is_empty() {
+                    "login rejected".into()
+                } else {
+                    parsed.error
+                }));
+            }
+            let key = if !parsed.user.remix_userkey.is_empty() {
+                parsed.user.remix_userkey
             } else {
-                parsed.error
-            }));
+                parsed.user.legacy_remix_key
+            };
+            let uid = value_to_string(&parsed.user.id);
+            if uid.is_empty() || key.is_empty() {
+                return Err(ZlibError::LoginFailed("no credentials".into()));
+            }
+            // Adopt the mirror that answered so later searches and downloads reuse it.
+            self.domain = domain;
+            // Replace any stale cookies so repeated sign-ins do not duplicate them.
+            self.clear_session();
+            self.cookies.push(("remix_userid".into(), uid));
+            self.cookies.push(("remix_userkey".into(), key));
+            self.logged_in = true;
+            return Ok(());
         }
-        let key = if !parsed.user.remix_userkey.is_empty() {
-            parsed.user.remix_userkey
-        } else {
-            parsed.user.legacy_remix_key
-        };
-        let uid = value_to_string(&parsed.user.id);
-        if uid.is_empty() || key.is_empty() {
-            return Err(ZlibError::LoginFailed("no credentials".into()));
-        }
-        // Replace any stale cookies so repeated sign-ins do not duplicate them.
-        self.clear_session();
-        self.cookies.push(("remix_userid".into(), uid));
-        self.cookies.push(("remix_userkey".into(), key));
-        self.logged_in = true;
-        Ok(())
+        Err(last_network.unwrap_or_else(|| {
+            ZlibError::LoginFailed("could not reach any Z-Library mirror".into())
+        }))
     }
 
-    pub async fn search(&self, query: &str, opts: &SearchOptions) -> Result<SearchResult, ZlibError> {
+    pub async fn search(&mut self, query: &str, opts: &SearchOptions) -> Result<SearchResult, ZlibError> {
         if !self.logged_in {
             return Err(ZlibError::NotLoggedIn);
         }
@@ -217,31 +255,59 @@ impl ZlibClient {
         for ext in &opts.extensions {
             form.push(("extensions[]".into(), ext.to_lowercase()));
         }
-        let url = format!("{}{}", self.domain, SEARCH_PATH);
-        let resp = self
-            .auth(self.http.post(&url))
-            .form(&form)
-            .send()
-            .await?;
-        let parsed: SearchResponse = resp.json().await?;
-        if parsed.success != 1 {
-            return Err(ZlibError::SearchFailed(if parsed.error.is_empty() {
-                "search rejected".into()
-            } else {
-                parsed.error
-            }));
+        for language in &opts.languages {
+            form.push(("languages[]".into(), language.to_lowercase()));
         }
-        let books = parsed.books.iter().map(|b| map_eapi_book(b, &self.domain)).collect();
-        Ok(SearchResult {
-            books,
-            page: if parsed.pagination.current == 0 { page } else { parsed.pagination.current },
-            total_pages: parsed.pagination.total_pages,
-        })
+        let mut last_network: Option<ZlibError> = None;
+        for domain in login_candidates(&self.domain) {
+            let url = format!("{domain}{SEARCH_PATH}");
+            let sent = self
+                .auth(self.http.post(&url))
+                .form(&form)
+                .send()
+                .await;
+            let resp = match sent {
+                Ok(resp) => resp,
+                Err(error) => {
+                    last_network = Some(ZlibError::Network(error));
+                    continue;
+                }
+            };
+            // Some mirrors answer the search endpoint with an empty body or an
+            // HTML challenge page; treat anything that is not JSON as a dead
+            // mirror and move on to the next candidate.
+            let parsed: SearchResponse = match resp.json().await {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    last_network = Some(ZlibError::Network(error));
+                    continue;
+                }
+            };
+            if parsed.success != 1 {
+                return Err(ZlibError::SearchFailed(if parsed.error.is_empty() {
+                    "search rejected".into()
+                } else {
+                    parsed.error
+                }));
+            }
+            let books = parsed.books.iter().map(|b| map_eapi_book(b, &domain)).collect();
+            // Remember the mirror that answered so downloads reuse it.
+            self.domain = domain;
+            return Ok(SearchResult {
+                books,
+                page: if parsed.pagination.current == 0 { page } else { parsed.pagination.current },
+                total_pages: parsed.pagination.total_pages,
+            });
+        }
+        Err(last_network.unwrap_or_else(|| {
+            ZlibError::SearchFailed("could not reach any Z-Library mirror".into())
+        }))
     }
 
     /// Resolve the real file URL for a book. The `/file` endpoint answers with
     /// JSON carrying `file.downloadLink`; mirrors that stream the file directly
-    /// fall back to the original URL.
+    /// fall back to the original URL. A mirror that cannot be reached (or that
+    /// answers with an error page) is skipped in favour of the next one.
     pub async fn resolve_download_url(&self, book: &SearchBook) -> Result<String, ZlibError> {
         if !self.logged_in {
             return Err(ZlibError::NotLoggedIn);
@@ -249,20 +315,53 @@ impl ZlibClient {
         if book.download_url.is_empty() {
             return Err(ZlibError::DownloadFailed("missing url".into()));
         }
-        let resp = self.auth(self.http.get(&book.download_url)).send().await?;
-        if !resp.status().is_success() {
-            return Err(ZlibError::DownloadFailed(format!("http {}", resp.status())));
+        let mut last_error: Option<ZlibError> = None;
+        for url in candidate_urls(&self.domain, &book.download_url) {
+            let resp = match self.auth(self.http.get(&url)).send().await {
+                Ok(resp) => resp,
+                Err(error) => {
+                    last_error = Some(ZlibError::Network(error));
+                    continue;
+                }
+            };
+            if !resp.status().is_success() {
+                last_error = Some(ZlibError::DownloadFailed(format!("http {}", resp.status())));
+                continue;
+            }
+            let bytes = match resp.bytes().await {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    last_error = Some(ZlibError::Network(error));
+                    continue;
+                }
+            };
+            if looks_like_json(&bytes) {
+                let value: Value = match serde_json::from_slice(&bytes) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        last_error =
+                            Some(ZlibError::DownloadFailed(format!("invalid json: {error}")));
+                        continue;
+                    }
+                };
+                let link = match download_link(&value) {
+                    Some(link) => link,
+                    None => {
+                        last_error = Some(ZlibError::DownloadFailed(
+                            "no download link in response".into(),
+                        ));
+                        continue;
+                    }
+                };
+                return Ok(absolutize(&self.domain, link));
+            } else {
+                // The mirror streams the file itself; fetch it from the host that
+                // answered rather than the originally configured one.
+                return Ok(url);
+            }
         }
-        let bytes = resp.bytes().await?;
-        if looks_like_json(&bytes) {
-            let value: Value = serde_json::from_slice(&bytes)
-                .map_err(|e| ZlibError::DownloadFailed(format!("invalid json: {e}")))?;
-            let link = download_link(&value)
-                .ok_or_else(|| ZlibError::DownloadFailed("no download link in response".into()))?;
-            Ok(absolutize(&self.domain, link))
-        } else {
-            Ok(book.download_url.clone())
-        }
+        Err(last_error
+            .unwrap_or_else(|| ZlibError::DownloadFailed("no reachable mirror".into())))
     }
 
     /// Download a book, streaming the response and reporting progress (0.0..=1.0)
@@ -332,6 +431,50 @@ impl ZlibClient {
 
 fn normalize_domain(domain: &str) -> String {
     domain.trim().trim_end_matches('/').to_string()
+}
+
+/// The configured domain first (when set), then the public fallbacks, with
+/// duplicates removed so a fallback that matches the configuration is not tried
+/// twice.
+fn login_candidates(configured: &str) -> Vec<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    let configured = normalize_domain(configured);
+    if !configured.is_empty() {
+        candidates.push(configured);
+    }
+    for fallback in FALLBACK_DOMAINS {
+        let domain = normalize_domain(fallback);
+        if !candidates.iter().any(|existing| existing == &domain) {
+            candidates.push(domain);
+        }
+    }
+    candidates
+}
+
+/// The same absolute URL re-expressed against each known mirror, preserving the
+/// path and query. The original URL comes first; duplicates are removed so a
+/// mirror that matches the original host is not requested twice.
+fn candidate_urls(domain: &str, url: &str) -> Vec<String> {
+    let mut urls: Vec<String> = Vec::new();
+    if !url.is_empty() {
+        urls.push(url.to_string());
+    }
+    if let Ok(parsed) = reqwest::Url::parse(url) {
+        let path = parsed.path();
+        let query = parsed
+            .query()
+            .map(|q| format!("?{q}"))
+            .unwrap_or_default();
+        if !path.is_empty() {
+            for candidate_domain in login_candidates(domain) {
+                let candidate = format!("{candidate_domain}{path}{query}");
+                if !urls.iter().any(|existing| existing == &candidate) {
+                    urls.push(candidate);
+                }
+            }
+        }
+    }
+    urls
 }
 
 /// Whether a buffer's first non-whitespace byte is `{`, i.e. a JSON object.
@@ -561,5 +704,43 @@ mod tests {
     fn absolutize_only_prefixes_relative_links() {
         assert_eq!(absolutize("https://z-lib.gd", "/dl/1"), "https://z-lib.gd/dl/1");
         assert_eq!(absolutize("https://z-lib.gd", "https://cdn/x"), "https://cdn/x");
+    }
+
+    #[test]
+    fn login_tries_the_configured_domain_first() {
+        let candidates = login_candidates("https://my-mirror.example/");
+        assert_eq!(candidates[0], "https://my-mirror.example");
+        assert!(candidates.len() > 1, "fallbacks should follow the configured domain");
+    }
+
+    #[test]
+    fn login_candidates_never_repeat_a_fallback() {
+        let candidates = login_candidates("https://z-library.sk");
+        let first = candidates[0].clone();
+        assert_eq!(candidates.iter().filter(|d| **d == first).count(), 1);
+    }
+
+    #[test]
+    fn an_empty_configured_domain_still_yields_fallbacks() {
+        let candidates = login_candidates("   ");
+        assert!(!candidates.is_empty());
+        assert_eq!(candidates.len(), FALLBACK_DOMAINS.len());
+    }
+
+    #[test]
+    fn candidate_urls_rehome_the_path_onto_each_mirror() {
+        let urls = candidate_urls(
+            "https://z-library.sk",
+            "https://z-library.sk/eapi/book/1/abc/file?x=1",
+        );
+        assert_eq!(urls[0], "https://z-library.sk/eapi/book/1/abc/file?x=1");
+        assert!(urls
+            .iter()
+            .any(|u| u == "https://z-library.ec/eapi/book/1/abc/file?x=1"));
+
+        let mut deduped = urls.clone();
+        deduped.sort();
+        deduped.dedup();
+        assert_eq!(deduped.len(), urls.len(), "candidate urls must not repeat");
     }
 }

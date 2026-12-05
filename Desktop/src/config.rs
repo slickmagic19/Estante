@@ -130,6 +130,10 @@ impl ReaderSettings {
     }
 }
 
+/// Mirror domains that used to ship as the default but are no longer reliable.
+/// Configs still pointing at them are moved to the current default on load.
+const RETIRED_DOMAINS: [&str; 1] = ["https://z-lib.gd"];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub theme: AppTheme,
@@ -173,7 +177,7 @@ impl Default for Config {
         Self {
             theme: AppTheme::Dark,
             reader: ReaderSettings::default(),
-            zlib_domain: "https://z-lib.gd".to_string(),
+            zlib_domain: "https://z-library.sk".to_string(),
             zlib_email: String::new(),
             zlib_password: String::new(),
             zlib_user_id: String::new(),
@@ -208,9 +212,21 @@ impl Config {
 
     pub fn load() -> Self {
         let path = Self::config_path();
-        match std::fs::read(&path) {
+        let mut config = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
             Err(_) => Self::default(),
+        };
+        config.migrate();
+        config
+    }
+
+    /// Move settings written by older versions onto current defaults. Retired
+    /// mirror domains are the main case: a config still pointing at one would
+    /// otherwise keep failing to reach it on every launch.
+    fn migrate(&mut self) {
+        let domain = self.zlib_domain.trim().trim_end_matches('/').to_lowercase();
+        if domain.is_empty() || RETIRED_DOMAINS.iter().any(|retired| domain == *retired) {
+            self.zlib_domain = Self::default().zlib_domain;
         }
     }
 
@@ -351,6 +367,27 @@ mod tests {
         assert_eq!(settings.font, ReaderFont::Sans);
         settings.toggle_font();
         assert_eq!(settings.font, ReaderFont::Serif);
+    }
+
+    #[test]
+    fn retired_domains_migrate_to_the_current_default() {
+        let mut config = Config::default();
+        config.zlib_domain = "https://z-lib.gd".into();
+        config.migrate();
+        assert_eq!(config.zlib_domain, Config::default().zlib_domain);
+
+        let mut empty = Config::default();
+        empty.zlib_domain = String::new();
+        empty.migrate();
+        assert_eq!(empty.zlib_domain, Config::default().zlib_domain);
+    }
+
+    #[test]
+    fn a_custom_domain_is_left_untouched() {
+        let mut config = Config::default();
+        config.zlib_domain = "https://my-mirror.example".into();
+        config.migrate();
+        assert_eq!(config.zlib_domain, "https://my-mirror.example");
     }
 }
 

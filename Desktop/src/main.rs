@@ -1,14 +1,17 @@
-#![allow(dead_code, unused_mut, unused_variables)]
+#![allow(dead_code)] // A few helper APIs are exercised only by the test suite.
 mod app;
 mod book;
 mod config;
 mod cover;
 mod epub_reader;
+mod fb2_reader;
 mod layout;
 mod library;
 mod library_ops;
+mod mobi_reader;
 mod pdf_reader;
 mod reader;
+mod txt_reader;
 mod zlib;
 
 #[cfg(test)]

@@ -9,6 +9,8 @@ dirs = "5"
 base64 = "0.22"
 dioxus = { version = "0.6", features = ["desktop"] }
 epub = "2.1"
+mobi = "0.8"
+quick-xml = "0.37"
 pdf-extract = "0.12"
 reqwest = { version = "0.12", features = ["json", "gzip", "brotli"] }
 rfd = "0.15"
@@ -16,7 +18,7 @@ scraper = "0.20"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "1"
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["rt", "time"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 
 [dev-dependencies]

@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use crate::book::BookEntry;
 use crate::config::{AppTheme, Config, ReaderFont, ReaderTheme, ReaderWidth};
 use crate::cover;
@@ -89,6 +87,23 @@ fn push_toast_with(
     });
     spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(lifetime)).await;
+        toasts.write().retain(|toast| toast.id != id);
+    });
+}
+
+/// Push an informational toast that stays up for a caller-chosen number of
+/// seconds. Used for slow operations (e.g. opening a PDF) so the “working…”
+/// notice does not vanish before the work finishes.
+fn push_toast_for(mut toasts: Signal<Vec<Toast>>, message: impl Into<String>, seconds: u64) {
+    let id = TOAST_SEQ.fetch_add(1, Ordering::Relaxed);
+    toasts.write().push(Toast {
+        id,
+        kind: ToastKind::Info,
+        message: message.into(),
+        undo: None,
+    });
+    spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
         toasts.write().retain(|toast| toast.id != id);
     });
 }
@@ -278,23 +293,24 @@ pub fn App() -> Element {
         _ => View::Library,
     };
     let mut view = use_signal(|| startup_view);
-    let mut filter = use_signal(String::new);
-    let mut library_filter = use_signal(LibraryFilter::default);
-    let mut sort_mode = use_signal(|| config.read().default_sort);
-    let mut open_error = use_signal(|| None::<String>);
-    let mut reader = use_signal(|| None::<ReaderSession>);
-    let mut toc_open = use_signal(|| false);
-    let mut reader_settings_open = use_signal(|| false);
+    let filter = use_signal(String::new);
+    let library_filter = use_signal(LibraryFilter::default);
+    let sort_mode = use_signal(|| config.read().default_sort);
+    let open_error = use_signal(|| None::<String>);
+    let reader = use_signal(|| None::<ReaderSession>);
+    let toc_open = use_signal(|| false);
+    let reader_settings_open = use_signal(|| false);
 
-    let mut zlib_query = use_signal(String::new);
-    let mut zlib_ext = use_signal(String::new);
-    let mut zlib_results = use_signal(Vec::<SearchBook>::new);
-    let mut zlib_status = use_signal(String::new);
-    let mut zlib_searched = use_signal(|| false);
-    let mut login_status = use_signal(String::new);
-    let mut busy = use_signal(|| false);
+    let zlib_query = use_signal(String::new);
+    let zlib_ext = use_signal(String::new);
+    let zlib_lang = use_signal(|| "english".to_string());
+    let zlib_results = use_signal(Vec::<SearchBook>::new);
+    let zlib_status = use_signal(String::new);
+    let zlib_searched = use_signal(|| false);
+    let login_status = use_signal(String::new);
+    let busy = use_signal(|| false);
     let mut toasts = use_signal(Vec::<Toast>::new);
-    let mut downloads = use_signal(Vec::<DownloadTask>::new);
+    let downloads = use_signal(Vec::<DownloadTask>::new);
 
     // Sign in once: restore the session saved by a previous launch, or quietly
     // use the saved credentials when there is no session yet.
@@ -307,7 +323,7 @@ pub fn App() -> Element {
         {
             return;
         }
-        let mut config = config;
+        let config = config;
         spawn(async move {
             let mut client = zlib_client(&saved);
             if client.login().await.is_ok() {
@@ -491,7 +507,7 @@ pub fn App() -> Element {
                 } else if view() == View::Search {
                     { search_view(
                         app_zlib(
-                            zlib_query, zlib_ext, zlib_results, zlib_status, zlib_searched,
+                            zlib_query, zlib_ext, zlib_lang, zlib_results, zlib_status, zlib_searched,
                             login_status, busy,
                         ),
                         config,
@@ -609,29 +625,49 @@ fn open_book_in_reader(
     mut view: Signal<View>,
     mut open_error: Signal<Option<String>>,
     mut toc_open: Signal<bool>,
+    toasts: Signal<Vec<Toast>>,
 ) {
     let entry = library.read().books.iter().find(|b| b.id == id).cloned();
     let Some(entry) = entry else {
         return;
     };
-    match ReaderSession::open(&entry) {
-        Ok(session) => {
-            {
-                let mut lib = library.write();
-                lib.record_progress(entry.id, session.chapter, session.total());
-                lib.save();
+    let entry_id = entry.id;
+    let title = entry.title.clone();
+    open_error.set(None);
+    push_toast_for(toasts, format!("Opening “{title}”…"), 15);
+    spawn(async move {
+        // Opening a book parses it (PDF text extraction especially is slow and
+        // IO heavy). Doing that on the UI thread freezes the whole window, so
+        // run it on a blocking worker and only touch the UI once it finishes.
+        let opened = tokio::task::spawn_blocking(move || ReaderSession::open(&entry)).await;
+        match opened {
+            Ok(Ok(session)) => {
+                {
+                    let mut lib = library.write();
+                    lib.record_progress(entry_id, session.chapter, session.total());
+                    lib.save();
+                }
+                reader.set(Some(session));
+                toc_open.set(false);
+                view.set(View::Reader);
+                open_error.set(None);
+                // Give the new reading surface keyboard focus so ←/→ work immediately.
+                let _ = document::eval(
+                    "setTimeout(() => document.getElementById('reader-root')?.focus(), 30)",
+                );
             }
-            reader.set(Some(session));
-            toc_open.set(false);
-            view.set(View::Reader);
-            open_error.set(None);
-            // Give the new reading surface keyboard focus so ←/→ work immediately.
-            let _ = document::eval(
-                "setTimeout(() => document.getElementById('reader-root')?.focus(), 30)",
-            );
+            Ok(Err(error)) => {
+                let message = error.to_string();
+                open_error.set(Some(message.clone()));
+                push_toast(toasts, ToastKind::Error, message);
+            }
+            Err(error) => {
+                let message = format!("Could not open the book: {error}");
+                open_error.set(Some(message.clone()));
+                push_toast(toasts, ToastKind::Error, message);
+            }
         }
-        Err(error) => open_error.set(Some(error.to_string())),
-    }
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -640,10 +676,10 @@ fn library_view(
     mut filter: Signal<String>,
     mut library_filter: Signal<LibraryFilter>,
     mut sort_mode: Signal<SortMode>,
-    mut reader: Signal<Option<ReaderSession>>,
+    reader: Signal<Option<ReaderSession>>,
     mut view: Signal<View>,
     mut open_error: Signal<Option<String>>,
-    mut toc_open: Signal<bool>,
+    toc_open: Signal<bool>,
     viewport: Viewport,
     toasts: Signal<Vec<Toast>>,
 ) -> Element {
@@ -698,7 +734,7 @@ fn library_view(
     }
 
     let open_book = move |id: Uuid| {
-        open_book_in_reader(id, library, reader, view, open_error, toc_open);
+        open_book_in_reader(id, library, reader, view, open_error, toc_open, toasts);
     };
 
     let toggle_favorite = move |id: Uuid| {
@@ -1061,6 +1097,7 @@ fn ContinueCard(book: BookEntry, on_open: EventHandler<Uuid>) -> Element {
 struct ZlibBag {
     query: Signal<String>,
     ext: Signal<String>,
+    lang: Signal<String>,
     results: Signal<Vec<SearchBook>>,
     status: Signal<String>,
     searched: Signal<bool>,
@@ -1072,6 +1109,7 @@ struct ZlibBag {
 fn app_zlib(
     query: Signal<String>,
     ext: Signal<String>,
+    lang: Signal<String>,
     results: Signal<Vec<SearchBook>>,
     status: Signal<String>,
     searched: Signal<bool>,
@@ -1081,6 +1119,7 @@ fn app_zlib(
     ZlibBag {
         query,
         ext,
+        lang,
         results,
         status,
         searched,
@@ -1194,6 +1233,7 @@ fn recommended_books() -> Vec<SearchBook> {
 fn perform_search(
     query: String,
     ext: String,
+    lang: String,
     config: Signal<Config>,
     mut results: Signal<Vec<SearchBook>>,
     mut status: Signal<String>,
@@ -1214,6 +1254,7 @@ fn perform_search(
             page: 1,
             count: 20,
             extensions: if ext.is_empty() { vec![] } else { vec![ext] },
+            languages: if lang.is_empty() { vec![] } else { vec![lang] },
             exact: false,
         };
         let outcome = async {
@@ -1380,19 +1421,18 @@ fn start_download(
 fn search_view(
     mut z: ZlibBag,
     mut config: Signal<Config>,
-    mut library: Signal<Library>,
-    mut reader: Signal<Option<ReaderSession>>,
-    mut view: Signal<View>,
+    library: Signal<Library>,
+    reader: Signal<Option<ReaderSession>>,
+    view: Signal<View>,
     mut open_error: Signal<Option<String>>,
-    mut toc_open: Signal<bool>,
+    toc_open: Signal<bool>,
     toasts: Signal<Vec<Toast>>,
-    mut downloads: Signal<Vec<DownloadTask>>,
+    downloads: Signal<Vec<DownloadTask>>,
 ) -> Element {
     let has_downloads = !downloads.read().is_empty();
     let open_book = move |id: Uuid| {
-        open_book_in_reader(id, library, reader, view, open_error, toc_open);
+        open_book_in_reader(id, library, reader, view, open_error, toc_open, toasts);
     };
-
     if !has_saved_session(&config.read()) {
         return rsx! {
             div { class: "page search-page",
@@ -1554,6 +1594,7 @@ fn search_view(
                                 perform_search(
                                     (z.query)(),
                                     (z.ext)(),
+                                    (z.lang)(),
                                     config,
                                     z.results,
                                     z.status,
@@ -1582,13 +1623,42 @@ fn search_view(
                         }
                     }
                 }
+                select {
+                    class: "input lang-filter",
+                    role: "group",
+                    aria_label: "Language filter",
+                    value: "{(z.lang)()}",
+                    onchange: move |event| z.lang.set(event.value()),
+                    for (value, label) in [
+                        ("", "Any language"),
+                        ("english", "English"),
+                        ("spanish", "Spanish"),
+                        ("french", "French"),
+                        ("german", "German"),
+                        ("italian", "Italian"),
+                        ("portuguese", "Portuguese"),
+                        ("russian", "Russian"),
+                        ("chinese", "Chinese"),
+                        ("japanese", "Japanese"),
+                        ("korean", "Korean"),
+                        ("arabic", "Arabic"),
+                        ("hindi", "Hindi"),
+                        ("dutch", "Dutch"),
+                        ("polish", "Polish"),
+                        ("turkish", "Turkish"),
+                        ("ukrainian", "Ukrainian"),
+                    ] {
+                        option { value: "{value}", "{label}" }
+                    }
+                }
                 button {
                     class: "btn-accent",
                     disabled: (z.busy)(),
                     onclick: move |_| {
                         let query = (z.query)().clone();
                         let ext = (z.ext)().clone();
-                        perform_search(query, ext, config, z.results, z.status, z.busy, z.searched);
+                        let lang = (z.lang)().clone();
+                        perform_search(query, ext, lang, config, z.results, z.status, z.busy, z.searched);
                     },
                     "Search"
                 }
@@ -1622,9 +1692,11 @@ fn search_view(
                             onclick: move |_| {
                                 z.query.set(search_title.clone());
                                 z.ext.set(String::new());
+                                z.lang.set("english".to_string());
                                 perform_search(
                                     search_title.clone(),
                                     String::new(),
+                                    "english".to_string(),
                                     config,
                                     z.results,
                                     z.status,
@@ -1655,6 +1727,7 @@ fn search_view(
                             onclick: move |_| {
                                 z.query.set(String::new());
                                 z.ext.set(String::new());
+                                z.lang.set("english".to_string());
                                 z.searched.set(false);
                                 z.status.set(String::new());
                             },
@@ -1671,6 +1744,7 @@ fn search_view(
                         onclick: move |_| {
                             z.query.set(String::new());
                             z.ext.set(String::new());
+                            z.lang.set("english".to_string());
                             z.results.set(Vec::new());
                             z.searched.set(false);
                             z.status.set(String::new());
@@ -1720,7 +1794,7 @@ fn download_tracker(
         downloads.write().retain(|item| item.phase.is_active());
     };
     let open_book = move |id: Uuid| {
-        open_book_in_reader(id, library, reader, view, open_error, toc_open);
+        open_book_in_reader(id, library, reader, view, open_error, toc_open, toasts);
     };
 
     rsx! {
@@ -2058,7 +2132,7 @@ fn settings_view(
     let line_normal = (line_height - 1.7).abs() < 0.01;
     let line_loose = (line_height - 2.0).abs() < 0.01;
 
-    let mut toggle_maximized = move |_| {
+    let toggle_maximized = move |_| {
         let next = !config.read().open_maximized;
         config.write().open_maximized = next;
         config.write().save();
@@ -2369,6 +2443,8 @@ fn settings_view(
 fn focus_reader_root() {
     let _ = document::eval(
         "setTimeout(() => {\
+           const scroller = document.getElementById('reader-scroll');\
+           if (scroller) scroller.scrollTop = 0;\
            document.getElementById('reader-root')?.focus();\
            document.querySelector('.reader-toc .toc-item.current')?.scrollIntoView({ block: 'nearest' });\
          }, 0)",
@@ -2486,7 +2562,7 @@ fn reader_view(
         );
     };
 
-    let mut toggle_settings = move |_| {
+    let toggle_settings = move |_| {
         let next = !settings_open();
         if next {
             toc_open.set(false);
@@ -2524,18 +2600,18 @@ fn reader_view(
     };
 
     let mut select_chapter = move |index: usize| navigate(index);
-    let mut prev_chapter = move |_| {
+    let prev_chapter = move |_| {
         if chapter_index > 0 {
             navigate(chapter_index - 1);
         }
     };
-    let mut next_chapter = move |_| {
+    let next_chapter = move |_| {
         if chapter_index + 1 < total {
             navigate(chapter_index + 1);
         }
     };
 
-    let mut toc_toggle = move |_| {
+    let toc_toggle = move |_| {
         let next = !toc_open();
         if next {
             settings_open.set(false);
@@ -2546,11 +2622,11 @@ fn reader_view(
         }
     };
 
-    let mut increase_font = move |_| {
+    let increase_font = move |_| {
         config.write().reader.larger_font();
         config.write().save();
     };
-    let mut decrease_font = move |_| {
+    let decrease_font = move |_| {
         config.write().reader.smaller_font();
         config.write().save();
     };
@@ -2784,7 +2860,7 @@ fn reader_view(
                             div { class: "reader-empty",
                                 div { class: "empty-icon-wrap", {icon("library", 28)} }
                                 h1 { "{book_title}" }
-                                p { "This EPUB doesn’t contain any readable chapters." }
+                                p { "This file doesn’t contain any readable text." }
                                 button { class: "btn-accent", onclick: move |_| close(), "Back to library" }
                             }
                         }

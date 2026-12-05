@@ -1,0 +1,24 @@
+# Rust build artifacts
+/target
+Desktop/target
+**/*.rs.bk
+*.pdb
+
+# Local agent / tooling state (not part of the project)
+/.barang/
+/.freebuff/
+
+# Runtime data written by the app (never committed)
+config.json
+*.log
+
+# Editor / IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS metadata
+.DS_Store
+Thumbs.db
+desktop.ini

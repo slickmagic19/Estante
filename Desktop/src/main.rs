@@ -3,8 +3,10 @@ mod app;
 mod book;
 mod config;
 mod cover;
+mod encoding;
 mod epub_reader;
 mod fb2_reader;
+mod format;
 mod layout;
 mod library;
 mod library_ops;
@@ -22,6 +24,20 @@ use config::{AppTheme, Config as AppConfig};
 use dioxus::desktop::{muda::Menu, Config, LogicalSize, WindowBuilder};
 
 fn main() {
+    // Portable builds ship `pdfium.dll` next to the executable; point the PDF
+    // engine at it so pages render without a runtime download. A user-provided
+    // PDFIUM_LIB_PATH always wins.
+    if std::env::var_os("PDFIUM_LIB_PATH").is_none() {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let dll = dir.join("pdfium.dll");
+                if dll.is_file() {
+                    std::env::set_var("PDFIUM_LIB_PATH", dll);
+                }
+            }
+        }
+    }
+
     // Match the saved theme before the webview paints: avoids a light flash
     // and a light title bar on a dark launch.
     let saved = AppConfig::load();

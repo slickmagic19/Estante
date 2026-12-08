@@ -7,7 +7,7 @@ A calm, native desktop e-book reader and library manager built with [Dioxus](htt
 - **Library** — a responsive grid of book covers with reading progress, favorites, and a full-width *Read / Continue* action on every card.
 - **Continue reading** — jump straight back into the last book you opened; progress is tracked automatically.
 - **Shelves & filters** — All, Reading, Finished, and Favorites views, with sorting by Recent, Title, or Author.
-- **EPUB & PDF reader** — paginated EPUB chapters and text-extracted PDF pages in a single reader.
+- **Multi-format reader** — EPUB, MOBI/AZW3, FB2, PDF, and plain text, with byte-level format detection (renamed or extensionless files still open). PDF pages are rendered faithfully and rasterised lazily, one page at a time.
 - **Reader customization** — Sepia / Light / Dark reader themes, serif or sans fonts, adjustable font size and line height, page width, and optional justification.
 - **Search & download** — search a Z-Library mirror, sign in once (session is remembered), and download books straight into your library.
 - **Import** — scan extra folders and import existing EPUB/PDF files.
@@ -18,7 +18,7 @@ A calm, native desktop e-book reader and library manager built with [Dioxus](htt
 
 - [Rust](https://www.rust-lang.org/) (edition 2021)
 - [Dioxus](https://dioxuslabs.com/) 0.6 (desktop/webview)
-- `epub`, `pdf-extract` for document parsing
+- `epub`, `mobi`, `quick-xml`, `pdfium-render`/`pdfium-auto`, and `encoding_rs` for multi-format document parsing
 - `reqwest` + `scraper` for search/download
 - `serde` / `serde_json` for config and library persistence
 
@@ -34,8 +34,13 @@ A calm, native desktop e-book reader and library manager built with [Dioxus](htt
 │   │   ├── library.rs      # Library model, filters, sorting
 │   │   ├── library_ops.rs  # Importing books from disk
 │   │   ├── reader.rs       # Reading session & progress
+│   │   ├── format.rs       # Byte-level format detection
+│   │   ├── encoding.rs     # Text decoding (UTF-8/16, legacy codepages)
 │   │   ├── epub_reader.rs  # EPUB parsing & pagination
-│   │   ├── pdf_reader.rs   # PDF text extraction & pagination
+│   │   ├── mobi_reader.rs  # MOBI / AZW3 parsing
+│   │   ├── fb2_reader.rs   # FB2 parsing
+│   │   ├── txt_reader.rs   # Plain-text layout preservation
+│   │   ├── pdf_reader.rs   # PDF page rendering (lazy)
 │   │   ├── zlib.rs         # Z-Library search/download client
 │   │   ├── cover.rs        # Generated placeholder covers
 │   │   ├── config.rs       # Persisted settings
@@ -43,6 +48,7 @@ A calm, native desktop e-book reader and library manager built with [Dioxus](htt
 │   │   └── wcag.rs         # Contrast checks (tests)
 │   ├── Cargo.toml
 │   └── Cargo.lock
+├── tools/              # Demo-library fixture generator
 ├── README.md
 └── .gitignore
 ```
@@ -68,12 +74,16 @@ cd Desktop
 cargo build --release
 ```
 
+For a portable package, place `pdfium.dll` next to `estante.exe`. The app detects it automatically and renders PDF pages without a runtime download. The rest of the app (including CSS and fonts) is embedded in the executable; only the WebView2 runtime is supplied by Windows.
+
 ### Tests
 
 ```bash
 cd Desktop
 cargo test
 ```
+
+The end-to-end reader checks read `.demo-data/books`; generate the fixtures with `python tools/seed_demo_library.py` first, otherwise those tests skip.
 
 ## Data & configuration
 

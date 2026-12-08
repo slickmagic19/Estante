@@ -2,6 +2,7 @@ use crate::book::BookEntry;
 use crate::config::base_dir;
 use crate::cover;
 use crate::epub_reader::{self, EpubError};
+use crate::format::{self, BookFormat};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -22,15 +23,13 @@ pub fn books_dir() -> PathBuf {
 }
 
 /// File extensions Estante recognises as ebooks.
-pub const EBOOK_EXTENSIONS: [&str; 8] =
-    ["epub", "pdf", "mobi", "azw3", "azw", "fb2", "txt", "djvu"];
+pub const EBOOK_EXTENSIONS: [&str; 10] = [
+    "epub", "pdf", "mobi", "azw3", "azw", "prc", "fb2", "txt", "text", "djvu",
+];
 
 pub fn is_ebook_file(path: &Path) -> bool {
     path.extension()
-        .map(|ext| {
-            let ext = ext.to_string_lossy().to_lowercase();
-            EBOOK_EXTENSIONS.contains(&ext.as_str())
-        })
+        .map(|ext| BookFormat::from_extension(&ext.to_string_lossy()).is_some())
         .unwrap_or(false)
 }
 
@@ -62,27 +61,26 @@ pub enum ImportError {
 }
 
 /// Copy a book file into the managed library and build a `BookEntry` for it.
-/// EPUB files are parsed for metadata and a cover; other formats fall back to
-/// the file name.
+/// The file's bytes decide its format, so a renamed or extensionless book is
+/// recorded as what it actually is. EPUB files are parsed for metadata and a
+/// cover; other formats fall back to the file name.
 pub fn import_file(src: &Path) -> Result<BookEntry, ImportError> {
-    let ext = src
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .unwrap_or_else(|| "bin".to_string());
+    let detected = format::detect_file(src).map_err(ImportError::Io)?;
+    let format = detected.format;
+    let ext = format.extension().to_string();
     let id = Uuid::new_v4();
     let dest = books_dir().join(format!("{id}.{ext}"));
     std::fs::copy(src, &dest)?;
 
-    let format = ext.to_uppercase();
     let mut entry = BookEntry::new(
         file_stem(src),
         "Unknown",
-        format,
+        format.label(),
         dest.to_string_lossy().to_string(),
     );
     entry.id = id;
 
-    if ext == "epub" {
+    if format == BookFormat::Epub {
         match epub_reader::open(&dest) {
             Ok(book) => {
                 if !book.title.trim().is_empty() {
@@ -124,20 +122,21 @@ pub fn import_downloaded(
     author: &str,
     format: &str,
 ) -> Result<BookEntry, ImportError> {
-    let ext = src
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .filter(|e| !e.is_empty())
-        .unwrap_or_else(|| {
-            let f = format.trim().to_lowercase();
-            if f.is_empty() { "bin".to_string() } else { f }
-        });
+    // The bytes decide the real format; the source's own label is only a
+    // fallback for files whose signature we cannot read.
+    let detected = format::detect_file(src).map_err(ImportError::Io)?;
+    let resolved = if detected.source == crate::format::DetectionSource::Fallback {
+        BookFormat::from_extension(format).unwrap_or(detected.format)
+    } else {
+        detected.format
+    };
+    let ext = resolved.extension().to_string();
     let id = Uuid::new_v4();
     let dest = books_dir().join(format!("{id}.{ext}"));
     std::fs::copy(src, &dest)?;
 
     let display_format = if format.trim().is_empty() {
-        ext.to_uppercase()
+        resolved.label().to_string()
     } else {
         format.trim().to_uppercase()
     };
@@ -152,7 +151,7 @@ pub fn import_downloaded(
     );
     entry.id = id;
 
-    if ext == "epub" {
+    if resolved == BookFormat::Epub {
         if let Ok(book) = epub_reader::open(&dest) {
             if !book.title.trim().is_empty() {
                 entry.title = book.title;
@@ -209,8 +208,32 @@ mod tests {
         assert!(is_ebook_file(std::path::Path::new("a.epub")));
         assert!(is_ebook_file(std::path::Path::new("a.PDF")));
         assert!(is_ebook_file(std::path::Path::new("a.mobi")));
+        assert!(is_ebook_file(std::path::Path::new("a.fb2")));
+        assert!(is_ebook_file(std::path::Path::new("a.txt")));
         assert!(!is_ebook_file(std::path::Path::new("a.zip")));
         assert!(!is_ebook_file(std::path::Path::new("noext")));
+    }
+
+    #[test]
+    fn a_renamed_pdf_is_imported_as_a_pdf_not_an_epub() {
+        // Mirror sites serve PDFs under an .epub name; the bytes decide.
+        let src = std::env::temp_dir().join("estante_renamed_test.epub");
+        std::fs::write(&src, b"%PDF-1.4\nnot really an epub").unwrap();
+        let entry = import_file(&src).expect("import");
+        assert_eq!(entry.format, "PDF");
+        assert!(entry.file_path.to_lowercase().ends_with(".pdf"));
+        let _ = std::fs::remove_file(&entry.file_path);
+        let _ = std::fs::remove_file(&src);
+    }
+
+    #[test]
+    fn an_extensionless_book_is_imported_as_what_it_is() {
+        let src = std::env::temp_dir().join("estante_noext_test");
+        std::fs::write(&src, b"%PDF-1.7\nno extension here").unwrap();
+        let entry = import_file(&src).expect("import");
+        assert_eq!(entry.format, "PDF");
+        let _ = std::fs::remove_file(&entry.file_path);
+        let _ = std::fs::remove_file(&src);
     }
 
     #[test]

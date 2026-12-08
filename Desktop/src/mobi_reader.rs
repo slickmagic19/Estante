@@ -31,10 +31,7 @@ pub fn open(path: impl AsRef<Path>) -> Result<EpubBook, String> {
     let paragraphs = html_paragraphs(&html);
     let chapters = paragraphs
         .chunks(PARAGRAPHS_PER_PAGE)
-        .map(|group| Chapter {
-            title: String::new(),
-            paragraphs: group.to_vec(),
-        })
+        .map(|group| Chapter::text(String::new(), group.to_vec()))
         .filter(|chapter| !chapter.paragraphs.is_empty())
         .collect();
 
@@ -46,4 +43,24 @@ pub fn open(path: impl AsRef<Path>) -> Result<EpubBook, String> {
         cover: None,
         chapters,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::epub_reader::tests::texts;
+
+    #[test]
+    fn mobi_html_is_flattened_into_pages() {
+        // The crate's HTML output is what `html_paragraphs` receives; exercise
+        // that path directly since building a real MOBI in a test is heavy.
+        let html = "<html><body><h1>Chapter</h1><p>One.</p><p>Two.</p></body></html>";
+        let paragraphs = html_paragraphs(html);
+        assert_eq!(texts(&paragraphs), vec!["One.", "Two."]);
+    }
+
+    #[test]
+    fn a_missing_file_reports_an_error() {
+        assert!(open("/does/not/exist.mobi").is_err());
+    }
 }

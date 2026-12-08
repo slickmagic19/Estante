@@ -360,6 +360,15 @@ mod tests {
     }
 
     #[test]
+    fn open_maximized_round_trips() {
+        let mut config = Config::default();
+        config.open_maximized = true;
+        let json = serde_json::to_string(&config).expect("serialize");
+        let restored: Config = serde_json::from_str(&json).expect("deserialize");
+        assert!(restored.open_maximized);
+    }
+
+    #[test]
     fn font_family_toggles() {
         let mut settings = ReaderSettings::default();
         assert_eq!(settings.font, ReaderFont::Serif);

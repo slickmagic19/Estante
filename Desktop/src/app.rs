@@ -1,6 +1,7 @@
 use crate::book::BookEntry;
 use crate::config::{AppTheme, Config, ReaderFont, ReaderTheme, ReaderWidth};
 use crate::cover;
+use crate::epub_reader::ParagraphStyle;
 use crate::layout::Viewport;
 use crate::library::{self, Library, LibraryFilter, SortMode};
 use crate::library_ops;
@@ -284,6 +285,16 @@ pub fn App() -> Element {
 
     let mut library = use_signal(Library::load);
     let mut config = use_signal(Config::load);
+
+    // tao's window builder does not reliably apply `with_maximized` on Windows,
+    // so re-apply the saved preference to the live window once it exists.
+    let desktop = dioxus::desktop::use_window();
+    use_hook(move || {
+        if config.peek().open_maximized {
+            desktop.window.set_maximized(true);
+        }
+    });
+
     // QA hook, alongside ESTANTE_DATA_DIR: lets screenshot and end-to-end
     // tooling open a specific screen without driving the native window.
     let startup_view = match std::env::var("ESTANTE_START_VIEW").as_deref() {
@@ -880,7 +891,7 @@ fn library_view(
                         for book in books {
                             BookCard {
                                 key: "{book.id}",
-                                book,
+                                book: book.clone(),
                                 on_open: open_book,
                                 on_toggle_favorite: toggle_favorite,
                                 on_remove: remove_book,
@@ -1513,7 +1524,8 @@ fn search_view(
     let rows: Vec<(SearchGroup, Option<BookEntry>, Option<DownloadTask>)> = groups
         .into_iter()
         .map(|group| {
-            let existing = lib_books
+            let download = dl_map.iter().find(|task| task.key == group.key).cloned();
+            let mut existing = lib_books
                 .iter()
                 .find(|b| {
                     b.title.trim().to_lowercase() == group.title.trim().to_lowercase()
@@ -1522,7 +1534,19 @@ fn search_view(
                             || group.author.trim().to_lowercase().is_empty())
                 })
                 .cloned();
-            let download = dl_map.iter().find(|task| task.key == group.key).cloned();
+            // A finished download knows the exact library entry it created. The
+            // stored title/author can differ from the search result (EPUBs keep
+            // their internal metadata), so fall back to that id before showing
+            // the row as still needing a download.
+            if existing.is_none() {
+                if let Some(id) = download
+                    .as_ref()
+                    .filter(|task| task.phase == DownloadPhase::Done)
+                    .and_then(|task| task.book_id)
+                {
+                    existing = lib_books.iter().find(|book| book.id == id).cloned();
+                }
+            }
             (group, existing, download)
         })
         .collect();
@@ -1679,7 +1703,9 @@ fn search_view(
                 }
             }
 
-            if !searched {
+            if (z.busy)() {
+                SearchSkeleton {}
+            } else if !searched {
                 div { class: "section-head",
                     h2 { class: "section-title", "Recommended" }
                     span { class: "section-count", "Popular picks" }
@@ -1918,7 +1944,7 @@ fn DownloadTracker(
                     for task in tasks.iter().rev().cloned() {
                         DownloadItem {
                             key: "{task.key}",
-                            task,
+                            task: task.clone(),
                             on_retry,
                             on_dismiss,
                             on_open,
@@ -1990,6 +2016,24 @@ fn DownloadItem(
                         onclick: move |_| on_dismiss.call(dismiss_key.clone()),
                         {icon("close", 14)}
                     }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn SearchSkeleton() -> Element {
+    rsx! {
+        div { class: "results-list skeleton-list", role: "status", aria_label: "Searching",
+            for _ in 0..6 {
+                div { class: "result-row skeleton-row", aria_hidden: "true",
+                    div { class: "row-cover sk-block" }
+                    div { class: "row-info",
+                        div { class: "sk-block sk-line sk-title" }
+                        div { class: "sk-block sk-line sk-author" }
+                    }
+                    div { class: "sk-block sk-action" }
                 }
             }
         }
@@ -2497,10 +2541,17 @@ fn reader_view(
     let author = session.book.author.clone();
     let total = session.total();
     let chapter_index = session.chapter;
-    let (chapter_title, paragraphs) = session
+    let (chapter_title, paragraphs, chapter_image, chapter_images) = session
         .current()
-        .map(|chapter| (chapter.title.clone(), chapter.paragraphs.clone()))
-        .unwrap_or_else(|| (String::new(), Vec::new()));
+        .map(|chapter| {
+            (
+                chapter.title.clone(),
+                chapter.paragraphs.clone(),
+                chapter.image.clone(),
+                chapter.images.clone(),
+            )
+        })
+        .unwrap_or_else(|| (String::new(), Vec::new(), None, Vec::new()));
     let toc = session.toc();
     drop(snapshot);
 
@@ -2581,6 +2632,9 @@ fn reader_view(
             let mut guard = reader.write();
             if let Some(session) = guard.as_mut() {
                 if session.go_to(target) {
+                    // PDF pages are rendered lazily; load the page we just moved
+                    // to instead of rasterising the whole document up front.
+                    let _ = session.ensure_current_page_image();
                     changed = Some((session.book_id, session.chapter, session.total()));
                 }
             }
@@ -2915,14 +2969,43 @@ fn reader_view(
                             class: "reader-scroll",
                             id: "reader-scroll",
                             article { class: "reader-content",
-                                div { class: "chapter-eyebrow", "Chapter {chapter_index + 1} of {total}" }
-                                h1 { class: "chapter-title", "{chapter_title}" }
-                                div { class: "chapter-rule", aria_hidden: "true" }
-                                if paragraphs.is_empty() {
-                                    p { class: "chapter-empty", "This chapter has no readable text." }
-                                }
-                                for paragraph in paragraphs {
-                                    p { class: "reader-paragraph", "{paragraph}" }
+                                if let Some(image) = chapter_image.as_ref() {
+                                    img {
+                                        class: "reader-page-image",
+                                        src: "{cover::data_uri_bytes(&image.mime, &image.bytes)}",
+                                        alt: "Page {chapter_index + 1}",
+                                    }
+                                } else {
+                                    div { class: "chapter-eyebrow", "Chapter {chapter_index + 1} of {total}" }
+                                    h1 { class: "chapter-title", "{chapter_title}" }
+                                    div { class: "chapter-rule", aria_hidden: "true" }
+                                    if paragraphs.is_empty() && chapter_images.is_empty() {
+                                        p { class: "chapter-empty", "This chapter has no readable text." }
+                                    }
+                                    for paragraph in paragraphs {
+                                        p {
+                                            class: match paragraph.style {
+                                                ParagraphStyle::Body => "reader-paragraph",
+                                                ParagraphStyle::Verbatim => "reader-paragraph verbatim",
+                                                ParagraphStyle::Quote => "reader-paragraph quote",
+                                                ParagraphStyle::Heading => "reader-paragraph heading",
+                                                ParagraphStyle::Verse => "reader-paragraph verse",
+                                            },
+                                            "{paragraph.text}"
+                                        }
+                                    }
+                                    for image in chapter_images {
+                                        figure { class: "reader-figure",
+                                            img {
+                                                class: "reader-illustration",
+                                                src: "{cover::data_uri_bytes(&image.mime, &image.bytes)}",
+                                                alt: "{image.alt_text()}",
+                                            }
+                                            if !image.alt.trim().is_empty() {
+                                                figcaption { class: "reader-figcaption", "{image.alt}" }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

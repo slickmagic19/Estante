@@ -44,6 +44,13 @@ pub fn data_uri(path: &str) -> Option<String> {
     Some(format!("data:{mime};base64,{b64}"))
 }
 
+/// Build a `data:` URI from in-memory bytes with an explicit MIME type (used for
+/// rendered PDF page images).
+pub fn data_uri_bytes(mime: &str, bytes: &[u8]) -> String {
+    let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes);
+    format!("data:{mime};base64,{b64}")
+}
+
 /// Low-saturation tonal gradient pairs for books without artwork. They stay
 /// inside the neutral Astryx palette instead of competing with real covers.
 const GRADIENTS: [(&str, &str); 8] = [

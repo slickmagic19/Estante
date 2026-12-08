@@ -7,6 +7,13 @@ Desktop/target
 # Local agent / tooling state (not part of the project)
 /.barang/
 /.freebuff/
+/.perch/
+
+# Generated demo library + verification screenshots (regenerate with tools/seed_demo_library.py)
+/.demo-data/
+
+# Release packaging output
+/dist/
 
 # Runtime data written by the app (never committed)
 config.json

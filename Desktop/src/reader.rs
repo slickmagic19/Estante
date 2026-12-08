@@ -1,5 +1,6 @@
 use crate::book::BookEntry;
 use crate::epub_reader::{self, Chapter, EpubBook, EpubError};
+use crate::format::{self, BookFormat, DetectionSource};
 use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
@@ -31,27 +32,49 @@ pub struct ReaderSession {
     pub book_id: Uuid,
     pub book: EpubBook,
     pub chapter: usize,
+    /// The format the file actually turned out to be, which may differ from
+    /// the extension the library recorded.
+    pub format: BookFormat,
+    /// How that format was decided.
+    pub detected_by: DetectionSource,
+    /// The file the session was opened from. PDF pages are rendered from this
+    /// path on demand rather than all at once.
+    pub source_path: String,
 }
 
 impl ReaderSession {
     /// Open a library entry, resuming at the last recorded chapter.
+    ///
+    /// The file's bytes decide which parser runs, not the extension it was
+    /// imported under: a renamed PDF opens as a PDF instead of failing as an
+    /// EPUB, and a book with no extension at all still opens.
     pub fn open(entry: &BookEntry) -> Result<Self, ReaderError> {
-        let format = entry.format.trim().to_lowercase();
-        let mut book = match format.as_str() {
-            "epub" => epub_reader::open(&entry.file_path)?,
-            "pdf" => crate::pdf_reader::open(&entry.file_path)?,
-            "mobi" | "azw" | "azw3" | "prc" => {
+        let path = std::path::Path::new(&entry.file_path);
+        let detected = format::detect_file(path).unwrap_or_else(|_| {
+            // The file could not be read at all; fall back to the extension so
+            // the error message names the format the user expects.
+            let format = BookFormat::from_extension(&entry.format)
+                .unwrap_or(BookFormat::Txt);
+            format::Detected {
+                format,
+                source: DetectionSource::Extension,
+            }
+        });
+
+        if !detected.format.is_readable() {
+            return Err(ReaderError::Unsupported(detected.format.label().to_string()));
+        }
+
+        let mut book = match detected.format {
+            BookFormat::Epub => epub_reader::open(&entry.file_path)?,
+            BookFormat::Pdf => crate::pdf_reader::open(&entry.file_path)?,
+            BookFormat::Mobi | BookFormat::Azw3 => {
                 crate::mobi_reader::open(&entry.file_path).map_err(ReaderError::Mobi)?
             }
-            "fb2" => crate::fb2_reader::open(&entry.file_path).map_err(ReaderError::Parse)?,
-            "txt" | "text" => crate::txt_reader::open(&entry.file_path).map_err(ReaderError::Parse)?,
-            _ => {
-                let shown = if entry.format.trim().is_empty() {
-                    "unknown".to_string()
-                } else {
-                    entry.format.clone()
-                };
-                return Err(ReaderError::Unsupported(shown));
+            BookFormat::Fb2 => crate::fb2_reader::open(&entry.file_path).map_err(ReaderError::Parse)?,
+            BookFormat::Txt => crate::txt_reader::open(&entry.file_path).map_err(ReaderError::Parse)?,
+            BookFormat::Djvu => {
+                return Err(ReaderError::Unsupported(BookFormat::Djvu.label().to_string()))
             }
         };
         // PDFs carry no metadata, so their parser falls back to the stored file
@@ -70,7 +93,23 @@ impl ReaderSession {
                 book.author = entry.author.clone();
             }
         }
-        Ok(Self::from_book(entry.id, book, entry.current_page))
+        let mut session = Self::from_book(entry.id, book, entry.current_page);
+        session.format = detected.format;
+        session.detected_by = detected.source;
+        session.source_path = entry.file_path.clone();
+
+        // PDFium can read the page count instantly, but rasterising pages is
+        // slow. Render only the page the reader is about to show; the rest are
+        // rendered on navigation. If that fails, fall back to extracted text.
+        if session.format == BookFormat::Pdf && session.ensure_current_page_image().is_err() {
+            let fallback = crate::pdf_reader::open_text(path)?;
+            session = Self::from_book(entry.id, fallback, entry.current_page);
+            session.format = BookFormat::Pdf;
+            session.detected_by = detected.source;
+            session.source_path = entry.file_path.clone();
+        }
+
+        Ok(session)
     }
 
     /// Build a session from an already-parsed book.
@@ -85,7 +124,35 @@ impl ReaderSession {
             book_id,
             book,
             chapter,
+            format: BookFormat::Epub,
+            detected_by: DetectionSource::Extension,
+            source_path: String::new(),
         }
+    }
+
+    /// Render the current page for formats that are rasterised lazily (PDF).
+    ///
+    /// Only one page image is kept in memory at a time, so a long PDF cannot
+    /// grow the reader without bound.
+    pub fn ensure_current_page_image(&mut self) -> Result<(), ReaderError> {
+        if self.format != BookFormat::Pdf {
+            return Ok(());
+        }
+        let index = self.chapter;
+        if self.book.chapters.get(index).map_or(true, |chapter| chapter.image.is_some()) {
+            return Ok(());
+        }
+        let image = crate::pdf_reader::render_page(
+            std::path::Path::new(&self.source_path),
+            index,
+        )?;
+        for chapter in &mut self.book.chapters {
+            chapter.image = None;
+        }
+        if let Some(chapter) = self.book.chapters.get_mut(index) {
+            chapter.image = Some(image);
+        }
+        Ok(())
     }
 
     pub fn total(&self) -> usize {
@@ -170,6 +237,7 @@ impl ReaderSession {
 mod tests {
     use super::*;
     use crate::epub_reader::CoverImage;
+    use crate::epub_reader::Paragraph;
 
     fn book_with(chapters: usize) -> EpubBook {
         EpubBook {
@@ -179,10 +247,7 @@ mod tests {
             publisher: String::new(),
             cover: None::<CoverImage>,
             chapters: (0..chapters)
-                .map(|i| Chapter {
-                    title: format!("Chapter {}", i + 1),
-                    paragraphs: vec![format!("Body {}", i + 1)],
-                })
+                .map(|i| Chapter::text(format!("Chapter {}", i + 1), vec![Paragraph::new(format!("Body {}", i + 1))]))
                 .collect(),
         }
     }
@@ -250,7 +315,7 @@ mod tests {
         assert!(chapter
             .paragraphs
             .iter()
-            .any(|line| line.contains("Hello world paragraph one.")));
+            .any(|line| line.text.contains("Hello world paragraph one.")));
         assert_eq!(session.progress_percent(), 100);
         let _ = std::fs::remove_file(&path);
     }
@@ -284,10 +349,17 @@ mod tests {
             .chapters
             .iter()
             .flat_map(|chapter| chapter.paragraphs.iter())
-            .cloned()
+            .map(|paragraph| paragraph.text.clone())
             .collect::<Vec<_>>()
             .join(" ");
-        assert!(all.contains("Hello PDF"));
+        // PDFs render to page images (true layout); the text fallback is only
+        // used when PDFium is unavailable. Either is a valid open.
+        let has_page_image = session
+            .book
+            .chapters
+            .iter()
+            .any(|chapter| chapter.image.is_some());
+        assert!(all.contains("Hello PDF") || has_page_image);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -297,5 +369,59 @@ mod tests {
         let error = ReaderSession::open(&entry).unwrap_err();
         assert!(matches!(error, ReaderError::Epub(_)));
         assert!(error.to_string().starts_with("Could not open this EPUB"));
+    }
+
+    #[test]
+    fn a_mislabelled_epub_opens_as_the_pdf_it_really_is() {
+        use crate::pdf_reader::write_test_pdf;
+
+        let path = std::env::temp_dir().join("estante_mislabelled.epub");
+        write_test_pdf(&path);
+        // The library recorded it as an EPUB because that was its extension.
+        let entry = BookEntry::new(
+            "Mislabelled",
+            "Someone",
+            "EPUB",
+            path.to_string_lossy().to_string(),
+        );
+        let session = ReaderSession::open(&entry).expect("open despite the wrong extension");
+        assert_eq!(session.format, crate::format::BookFormat::Pdf);
+        assert_eq!(session.detected_by, crate::format::DetectionSource::Magic);
+        assert!(!session.is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_utf16_text_file_opens_without_losing_characters() {
+        let original = "Глава первая\n\nПривет, мир.";
+        let mut bytes = vec![0xFF, 0xFE];
+        for unit in original.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        let path = std::env::temp_dir().join("estante_reader_utf16.txt");
+        std::fs::write(&path, &bytes).unwrap();
+        let entry = BookEntry::new("UTF-16", "Someone", "TXT", path.to_string_lossy().to_string());
+        let session = ReaderSession::open(&entry).expect("open utf-16 text");
+        let all: String = session
+            .book
+            .chapters
+            .iter()
+            .map(|chapter| chapter.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(all.contains("Привет, мир."), "text was: {all:?}");
+        assert!(!all.contains('\u{FFFD}'));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_djvu_is_rejected_with_its_real_format_named() {
+        let path = std::env::temp_dir().join("estante_reader_test.djvu");
+        std::fs::write(&path, b"AT&TFORM\0\0\0\0DJVU").unwrap();
+        let entry = BookEntry::new("Scanned", "Someone", "DJVU", path.to_string_lossy().to_string());
+        let error = ReaderSession::open(&entry).unwrap_err();
+        assert!(matches!(error, ReaderError::Unsupported(_)));
+        assert!(error.to_string().contains("DJVU"));
+        let _ = std::fs::remove_file(&path);
     }
 }

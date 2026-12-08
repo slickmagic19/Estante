@@ -29,3 +29,11 @@ config.json
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Android build output and machine-local configuration
+Android/.gradle/
+Android/build/
+Android/*/build/
+Android/.kotlin/
+Android/local.properties
+Android/.sdk/

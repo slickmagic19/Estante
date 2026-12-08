@@ -1050,8 +1050,9 @@ svg { display: block; flex-shrink: 0; }
   100% { background-position: 0 0; }
 }
 .sk-line { height: 12px; border-radius: 6px; }
-.sk-title { width: 42%; }
-.sk-author { width: 26%; }
+.sk-title { width: 58%; height: 14px; }
+.sk-author { width: 34%; }
+.sk-meta { width: 22%; height: 10px; }
 .sk-action {
   width: 92px;
   height: 32px;
@@ -2136,4 +2137,62 @@ hr { width: 100%; margin: 0; border: none; border-top: var(--border-width) solid
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+
+/* ---- Busy overlay while a book opens ---- */
+
+/* Covers the whole shell, so nothing behind it can take the click that was
+   meant for the book that is already opening. */
+.app-loading {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(1.5px);
+}
+.app-loading-card {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+  padding: var(--spacing-4) var(--spacing-5);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-lg);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+}
+.spinner {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(127, 127, 127, 0.28);
+  border-top-color: var(--accent);
+  animation: spinner-turn 0.9s linear infinite;
+}
+@keyframes spinner-turn {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spinner { animation-duration: 2.4s; }
+}
+
+/* ---- Search pagination ---- */
+
+.search-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--spacing-3);
+  padding: var(--spacing-2) 0 var(--spacing-4);
+}
+.page-indicator {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
 }

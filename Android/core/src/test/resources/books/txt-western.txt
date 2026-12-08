@@ -1,0 +1,11 @@
+Café au lait
+A short note on accents.
+
+The résumé was naïve about its own façade — or so the chargé d’affaires claimed.
+
+    This line is indented on purpose.
+    So is this one.
+
+Name      Value
+Alpha     1
+Beta      2

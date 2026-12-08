@@ -34,3 +34,5 @@ pub mod pdf_reader;
 pub mod reader;
 #[path = "../src/txt_reader.rs"]
 pub mod txt_reader;
+#[path = "../src/updates.rs"]
+pub mod updates;

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">
+  <description><title-info>
+    <book-title>Проверка кодировки</book-title>
+    <author><first-name>Лев</first-name><last-name>Толстой</last-name></author>
+  </title-info></description>
+  <body>
+    <section>
+      <title><p>Часть первая</p></title>
+      <p>Вступление к части.</p>
+      <section>
+        <title><p>Глава первая</p></title>
+        <epigraph><p>Краткое изречение.</p></epigraph>
+        <p>Обычный текст главы.</p>
+        <poem><stanza><v>Строка стихотворения.</v></stanza></poem>
+      </section>
+      <section>
+        <title><p>Глава вторая</p></title>
+        <p>Ещё одна глава.</p>
+      </section>
+    </section>
+  </body>
+</FictionBook>

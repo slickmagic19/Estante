@@ -14,6 +14,7 @@ mod mobi_reader;
 mod pdf_reader;
 mod reader;
 mod txt_reader;
+mod updates;
 mod zlib;
 
 #[cfg(test)]

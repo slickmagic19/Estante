@@ -320,6 +320,10 @@ pub fn App() -> Element {
     let zlib_searched = use_signal(|| false);
     let login_status = use_signal(String::new);
     let busy = use_signal(|| false);
+    let opening = use_signal(|| false);
+    let update_state = use_signal(UpdateState::default);
+    let zlib_page = use_signal(|| 1u32);
+    let zlib_pages = use_signal(|| 0u32);
     let mut toasts = use_signal(Vec::<Toast>::new);
     let downloads = use_signal(Vec::<DownloadTask>::new);
 
@@ -519,7 +523,7 @@ pub fn App() -> Element {
                     { search_view(
                         app_zlib(
                             zlib_query, zlib_ext, zlib_lang, zlib_results, zlib_status, zlib_searched,
-                            login_status, busy,
+                            login_status, busy, zlib_page, zlib_pages, opening,
                         ),
                         config,
                         library,
@@ -527,19 +531,32 @@ pub fn App() -> Element {
                         view,
                         open_error,
                         toc_open,
+                        opening,
                         toasts,
                         downloads,
                     ) }
                 } else if view() == View::Downloads {
                     { downloads_view(
-                        downloads, library, reader, config, view, open_error, toc_open, toasts,
+                        downloads, library, reader, config, view, open_error, toc_open, opening, toasts,
                     ) }
                 } else if view() == View::Settings {
-                    { settings_view(config, sort_mode, library, toasts) }
+                    { settings_view(config, sort_mode, library, update_state, toasts) }
                 } else {
                     { library_view(
-                        library, filter, library_filter, sort_mode, reader, view, open_error, toc_open, vp, toasts,
+                        library, filter, library_filter, sort_mode, reader, view, open_error, toc_open,
+                        opening, vp, toasts,
                     ) }
+                }
+            }
+            if opening() {
+                div {
+                    class: "app-loading",
+                    role: "status",
+                    aria_label: "Opening your book",
+                    div { class: "app-loading-card",
+                        div { class: "spinner", aria_hidden: "true" }
+                        span { class: "app-loading-text", "Opening your book…" }
+                    }
                 }
             }
             div { class: "toast-stack", role: "region", aria_label: "Notifications", aria_live: "polite",
@@ -636,6 +653,7 @@ fn open_book_in_reader(
     mut view: Signal<View>,
     mut open_error: Signal<Option<String>>,
     mut toc_open: Signal<bool>,
+    mut opening: Signal<bool>,
     toasts: Signal<Vec<Toast>>,
 ) {
     let entry = library.read().books.iter().find(|b| b.id == id).cloned();
@@ -645,7 +663,9 @@ fn open_book_in_reader(
     let entry_id = entry.id;
     let title = entry.title.clone();
     open_error.set(None);
-    push_toast_for(toasts, format!("Opening “{title}”…"), 15);
+    // The window is busy until the parse finishes: the overlay below covers the
+    // whole shell so a second click cannot start another open behind this one.
+    opening.set(true);
     spawn(async move {
         // Opening a book parses it (PDF text extraction especially is slow and
         // IO heavy). Doing that on the UI thread freezes the whole window, so
@@ -678,6 +698,7 @@ fn open_book_in_reader(
                 push_toast(toasts, ToastKind::Error, message);
             }
         }
+        opening.set(false);
     });
 }
 
@@ -691,6 +712,7 @@ fn library_view(
     mut view: Signal<View>,
     mut open_error: Signal<Option<String>>,
     toc_open: Signal<bool>,
+    opening: Signal<bool>,
     viewport: Viewport,
     toasts: Signal<Vec<Toast>>,
 ) -> Element {
@@ -745,7 +767,7 @@ fn library_view(
     }
 
     let open_book = move |id: Uuid| {
-        open_book_in_reader(id, library, reader, view, open_error, toc_open, toasts);
+        open_book_in_reader(id, library, reader, view, open_error, toc_open, opening, toasts);
     };
 
     let toggle_favorite = move |id: Uuid| {
@@ -1114,6 +1136,8 @@ struct ZlibBag {
     searched: Signal<bool>,
     login_status: Signal<String>,
     busy: Signal<bool>,
+    page: Signal<u32>,
+    pages: Signal<u32>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1126,6 +1150,9 @@ fn app_zlib(
     searched: Signal<bool>,
     login_status: Signal<String>,
     busy: Signal<bool>,
+    page: Signal<u32>,
+    pages: Signal<u32>,
+    opening: Signal<bool>,
 ) -> ZlibBag {
     ZlibBag {
         query,
@@ -1136,6 +1163,8 @@ fn app_zlib(
         searched,
         login_status,
         busy,
+        page,
+        pages,
     }
 }
 
@@ -1240,29 +1269,32 @@ fn recommended_books() -> Vec<SearchBook> {
         .collect()
 }
 
+/// Run a search for one page of the mirror's results.
+///
+/// The mirror pages its results, so the page is part of the query: a filtered
+/// search starts again at page one, and the arrows move through the rest.
 #[allow(clippy::too_many_arguments)]
-fn perform_search(
-    query: String,
-    ext: String,
-    lang: String,
-    config: Signal<Config>,
-    mut results: Signal<Vec<SearchBook>>,
-    mut status: Signal<String>,
-    mut busy: Signal<bool>,
-    mut searched: Signal<bool>,
-) {
+fn perform_search(query: String, ext: String, lang: String, page: u32, config: Signal<Config>, z: ZlibBag) {
     let query = query.trim().to_string();
     if query.is_empty() {
         return;
     }
+    let mut status = z.status;
+    let mut busy = z.busy;
+    let mut searched = z.searched;
+    let mut results = z.results;
+    let mut current_page = z.page;
+    let mut pages = z.pages;
+
     searched.set(true);
     busy.set(true);
     status.set("Searching…".into());
+    let page = page.max(1);
     spawn(async move {
         let cfg = config.read().clone();
         let mut client = zlib_client(&cfg);
         let options = crate::zlib::SearchOptions {
-            page: 1,
+            page: page as i32,
             count: 20,
             extensions: if ext.is_empty() { vec![] } else { vec![ext] },
             languages: if lang.is_empty() { vec![] } else { vec![lang] },
@@ -1278,6 +1310,8 @@ fn perform_search(
         match outcome {
             Ok(result) => {
                 results.set(result.books);
+                current_page.set(result.page.max(1) as u32);
+                pages.set(result.total_pages.max(0) as u32);
                 // The grouped result list shows the authoritative count; a raw
                 // row count here would disagree with it when one book has
                 // several formats.
@@ -1437,12 +1471,13 @@ fn search_view(
     view: Signal<View>,
     mut open_error: Signal<Option<String>>,
     toc_open: Signal<bool>,
+    opening: Signal<bool>,
     toasts: Signal<Vec<Toast>>,
     downloads: Signal<Vec<DownloadTask>>,
 ) -> Element {
     let has_downloads = !downloads.read().is_empty();
     let open_book = move |id: Uuid| {
-        open_book_in_reader(id, library, reader, view, open_error, toc_open, toasts);
+        open_book_in_reader(id, library, reader, view, open_error, toc_open, opening, toasts);
     };
     if !has_saved_session(&config.read()) {
         return rsx! {
@@ -1455,7 +1490,7 @@ fn search_view(
                 }
                 if has_downloads {
                     { download_tracker(
-                        downloads, library, reader, config, view, open_error, toc_open, toasts,
+                        downloads, library, reader, config, view, open_error, toc_open, opening, toasts,
                     ) }
                 }
                 div { class: "panel login-card",
@@ -1600,7 +1635,7 @@ fn search_view(
             }
             if has_downloads {
                 { download_tracker(
-                    downloads, library, reader, config, view, open_error, toc_open, toasts,
+                    downloads, library, reader, config, view, open_error, toc_open, opening, toasts,
                 ) }
             }
             div { class: "toolbar",
@@ -1615,16 +1650,7 @@ fn search_view(
                         oninput: move |event| z.query.set(event.value()),
                         onkeydown: move |event| {
                             if event.key() == Key::Enter {
-                                perform_search(
-                                    (z.query)(),
-                                    (z.ext)(),
-                                    (z.lang)(),
-                                    config,
-                                    z.results,
-                                    z.status,
-                                    z.busy,
-                                    z.searched,
-                                );
+                                perform_search((z.query)(), (z.ext)(), (z.lang)(), 1, config, z);
                             }
                         },
                     }
@@ -1682,7 +1708,7 @@ fn search_view(
                         let query = (z.query)().clone();
                         let ext = (z.ext)().clone();
                         let lang = (z.lang)().clone();
-                        perform_search(query, ext, lang, config, z.results, z.status, z.busy, z.searched);
+                        perform_search(query, ext, lang, 1, config, z);
                     },
                     "Search"
                 }
@@ -1723,11 +1749,9 @@ fn search_view(
                                     search_title.clone(),
                                     String::new(),
                                     "english".to_string(),
+                                    1,
                                     config,
-                                    z.results,
-                                    z.status,
-                                    z.busy,
-                                    z.searched,
+                                    z,
                                 );
                             },
                             div {
@@ -1783,6 +1807,22 @@ fn search_view(
                         ResultRow { group, on_download, existing, on_read: open_book, download }
                     }
                 }
+                if (z.pages)() > 1 {
+                    SearchPager {
+                        page: (z.page)(),
+                        pages: (z.pages)(),
+                        on_go: move |page: u32| {
+                            perform_search(
+                                (z.query)(),
+                                (z.ext)(),
+                                (z.lang)(),
+                                page,
+                                config,
+                                z,
+                            );
+                        },
+                    }
+                }
             }
         }
     }
@@ -1800,6 +1840,7 @@ fn download_tracker(
     view: Signal<View>,
     open_error: Signal<Option<String>>,
     toc_open: Signal<bool>,
+    opening: Signal<bool>,
     toasts: Signal<Vec<Toast>>,
 ) -> Element {
     let tracked = downloads.read().clone();
@@ -1820,7 +1861,7 @@ fn download_tracker(
         downloads.write().retain(|item| item.phase.is_active());
     };
     let open_book = move |id: Uuid| {
-        open_book_in_reader(id, library, reader, view, open_error, toc_open, toasts);
+        open_book_in_reader(id, library, reader, view, open_error, toc_open, opening, toasts);
     };
 
     rsx! {
@@ -1846,6 +1887,7 @@ fn downloads_view(
     mut view: Signal<View>,
     open_error: Signal<Option<String>>,
     toc_open: Signal<bool>,
+    opening: Signal<bool>,
     toasts: Signal<Vec<Toast>>,
 ) -> Element {
     let stats = {
@@ -1889,7 +1931,7 @@ fn downloads_view(
                 }
             } else {
                 { download_tracker(
-                    downloads, library, reader, config, view, open_error, toc_open, toasts,
+                    downloads, library, reader, config, view, open_error, toc_open, opening, toasts,
                 ) }
             }
         }
@@ -2023,6 +2065,38 @@ fn DownloadItem(
 }
 
 #[component]
+/// Move through the mirror's pages of results.
+#[component]
+fn SearchPager(page: u32, pages: u32, on_go: EventHandler<u32>) -> Element {
+    let first = page <= 1;
+    let last = page >= pages;
+    rsx! {
+        nav { class: "search-pager", aria_label: "Search result pages",
+            button {
+                class: "btn-ghost",
+                disabled: first,
+                onclick: move |_| {
+                    if !first {
+                        on_go.call(page.saturating_sub(1));
+                    }
+                },
+                "Previous page"
+            }
+            span { class: "page-indicator", aria_live: "polite", "Page {page} of {pages}" }
+            button {
+                class: "btn-ghost",
+                disabled: last,
+                onclick: move |_| {
+                    if !last {
+                        on_go.call(page + 1);
+                    }
+                },
+                "Next page"
+            }
+        }
+    }
+}
+
 fn SearchSkeleton() -> Element {
     rsx! {
         div { class: "results-list skeleton-list", role: "status", aria_label: "Searching",
@@ -2032,6 +2106,7 @@ fn SearchSkeleton() -> Element {
                     div { class: "row-info",
                         div { class: "sk-block sk-line sk-title" }
                         div { class: "sk-block sk-line sk-author" }
+                        div { class: "sk-block sk-line sk-meta" }
                     }
                     div { class: "sk-block sk-action" }
                 }
@@ -2153,12 +2228,150 @@ fn ResultRow(
 
 // ---- Settings ----
 
+/// What the settings page knows about a newer release.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UpdateState {
+    pub phase: UpdatePhase,
+    pub version: String,
+    pub notes: String,
+    pub page_url: String,
+    pub error: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UpdatePhase {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available,
+    Downloading,
+    Ready,
+    Failed,
+}
+
+/// Open a link in the person's browser, for release notes.
+fn open_external(url: &str) {
+    if url.is_empty() {
+        return;
+    }
+    #[cfg(windows)]
+    let _ = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+}
+
+/// Ask GitHub for the newest release. Nothing is downloaded until asked for,
+/// and nothing is replaced until the person restarts into the new build.
+fn check_for_updates(mut update: Signal<UpdateState>) {
+    if matches!(update.read().phase, UpdatePhase::Checking | UpdatePhase::Downloading) {
+        return;
+    }
+    update.write().phase = UpdatePhase::Checking;
+    update.write().error.clear();
+    spawn(async move {
+        match crate::updates::check().await {
+            Ok(release) => {
+                let current = crate::updates::current_version();
+                let mut state = update.write();
+                state.version = release.version.clone();
+                state.notes = release.notes.clone();
+                state.page_url = release.page_url.clone();
+                state.phase = if crate::updates::is_newer(&release.version, current) {
+                    UpdatePhase::Available
+                } else {
+                    UpdatePhase::UpToDate
+                };
+            }
+            Err(error) => {
+                let mut state = update.write();
+                state.error = error;
+                state.phase = UpdatePhase::Failed;
+            }
+        }
+    });
+}
+
+/// Download the release and hand the swap to a helper that runs once this
+/// process closes, then quit so the files can be replaced.
+fn install_update(mut update: Signal<UpdateState>, toasts: Signal<Vec<Toast>>) {
+    let state = update.read().clone();
+    if state.version.is_empty() {
+        return;
+    }
+    if matches!(state.phase, UpdatePhase::Downloading) {
+        return;
+    }
+    update.write().phase = UpdatePhase::Downloading;
+    spawn(async move {
+        let release = crate::updates::Release {
+            version: state.version.clone(),
+            tag: String::new(),
+            notes: state.notes.clone(),
+            assets: latest_assets().await,
+            page_url: state.page_url.clone(),
+        };
+        let outcome = async {
+            let zip = crate::updates::download_running_zip(&release).await?;
+            crate::updates::install_zip(&zip, &release)
+        }
+        .await;
+        match outcome {
+            Ok(()) => {
+                update.write().phase = UpdatePhase::Ready;
+                push_toast(
+                    toasts,
+                    ToastKind::Info,
+                    "Estante will close, update itself, and start again.",
+                );
+                // Give the toast a moment, then hand over to the helper.
+                tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
+                std::process::exit(0);
+            }
+            Err(error) => {
+                let mut state = update.write();
+                state.error = error.clone();
+                state.phase = UpdatePhase::Failed;
+                push_toast(toasts, ToastKind::Error, error);
+            }
+        }
+    });
+}
+
+/// The asset list of the newest release, fetched again at install time so the
+/// download URLs are never stale.
+async fn latest_assets() -> Vec<(String, String)> {
+    crate::updates::check()
+        .await
+        .map(|release| release.assets)
+        .unwrap_or_default()
+}
+
 fn settings_view(
     mut config: Signal<Config>,
     mut sort_mode: Signal<SortMode>,
     mut library: Signal<Library>,
+    update: Signal<UpdateState>,
     toasts: Signal<Vec<Toast>>,
 ) -> Element {
+    let current_version = crate::updates::current_version().to_string();
+    let update_state = update.read().clone();
+    let update_hint = match update_state.phase {
+        UpdatePhase::Idle => "Updates come from Estante's GitHub releases.".to_string(),
+        UpdatePhase::Checking => "Looking for a newer release…".to_string(),
+        UpdatePhase::UpToDate => "You are on the newest version.".to_string(),
+        UpdatePhase::Available => format!("Version {} is available.", update_state.version),
+        UpdatePhase::Downloading => format!("Downloading version {}…", update_state.version),
+        UpdatePhase::Ready => format!("Version {} is ready; Estante will restart into it.", update_state.version),
+        UpdatePhase::Failed => "Could not check for updates.".to_string(),
+    };
+    let release_notes = update_state.notes.chars().take(400).collect::<String>();
+    let mut check_updates = move |_| check_for_updates(update);
+    let mut install_update = move |_| install_update(update, toasts);
     let settings = config.read();
     let app_theme = settings.theme;
     let open_maximized = settings.open_maximized;
@@ -2443,6 +2656,51 @@ fn settings_view(
                                     },
                                     {icon("close", 14)}
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            div { class: "panel",
+                h2 { "Updates" }
+                div { class: "setting-row",
+                    div { class: "setting-copy",
+                        div { class: "setting-name", "Estante {current_version}" }
+                        p { class: "setting-desc", "{update_hint}" }
+                        if !update_state.error.is_empty() {
+                            p { class: "setting-desc error-text", "{update_state.error}" }
+                        }
+                        if !update_state.notes.is_empty() && update_state.phase == UpdatePhase::Available {
+                            p { class: "setting-desc release-notes", "{release_notes}" }
+                        }
+                    }
+                    div { class: "row-actions",
+                        button {
+                            class: "btn-ghost",
+                            disabled: matches!(update_state.phase, UpdatePhase::Checking | UpdatePhase::Downloading),
+                            onclick: move |_| check_updates(()),
+                            if matches!(update_state.phase, UpdatePhase::Checking) { "Checking…" } else { "Check for updates" }
+                        }
+                        if matches!(update_state.phase, UpdatePhase::Available | UpdatePhase::Ready | UpdatePhase::Downloading) {
+                            button {
+                                class: "btn-primary",
+                                disabled: matches!(update_state.phase, UpdatePhase::Downloading | UpdatePhase::Ready),
+                                onclick: move |_| install_update(()),
+                                if matches!(update_state.phase, UpdatePhase::Downloading) {
+                                    "Downloading…"
+                                } else if matches!(update_state.phase, UpdatePhase::Ready) {
+                                    "Restarting…"
+                                } else {
+                                    "Download {update_state.version}"
+                                }
+                            }
+                        }
+                        if !update_state.page_url.is_empty() {
+                            button {
+                                class: "btn-ghost",
+                                onclick: move |_| open_external(&update_state.page_url),
+                                "Release notes"
                             }
                         }
                     }

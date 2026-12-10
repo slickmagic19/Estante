@@ -95,22 +95,37 @@ data class Library(val books: List<BookEntry> = emptyList()) {
 
     fun get(id: String): BookEntry? = books.firstOrNull { it.id == id }
 
-    /** Record which chapter was reached and refresh the resume position. */
+    /**
+     * Record which chapter was reached and refresh the resume position.
+     *
+     * [offset] is how far into that chapter the reader had scrolled, as a
+     * fraction of the chapter's scrollable height, so reopening the book lands
+     * on the same spot instead of the chapter's first line.
+     */
     fun recordProgress(
         id: String,
         chapter: Int,
         total: Int,
+        offset: Float = 0f,
         now: Long = System.currentTimeMillis(),
     ): Library {
         val book = get(id) ?: return this
+        val within = if (offset.isNaN()) 0f else offset.coerceIn(0f, 1f)
         val updated = if (total == 0) {
-            book.copy(pageCount = 0, progress = 0f, currentPage = 0, lastReadAt = now)
+            book.copy(
+                pageCount = 0,
+                progress = 0f,
+                currentPage = 0,
+                chapterOffset = 0f,
+                lastReadAt = now,
+            )
         } else {
             val clamped = chapter.coerceIn(0, total - 1)
             book.copy(
                 pageCount = total,
                 progress = ((clamped + 1).toFloat() / total.toFloat()).coerceIn(0f, 1f),
                 currentPage = clamped,
+                chapterOffset = within,
                 lastReadAt = now,
             )
         }

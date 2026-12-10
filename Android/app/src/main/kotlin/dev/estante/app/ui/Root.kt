@@ -119,6 +119,7 @@ fun EstanteRoot(
                 settings = viewModel.config.reader,
                 onSettingsChange = viewModel::updateReaderSettings,
                 onChapterChange = viewModel::goToChapter,
+                onPositionChange = viewModel::reportReadingPosition,
                 onClose = viewModel::closeReader,
             )
         } else {

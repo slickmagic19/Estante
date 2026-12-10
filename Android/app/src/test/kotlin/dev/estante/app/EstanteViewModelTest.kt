@@ -114,6 +114,45 @@ class EstanteViewModelTest {
     }
 
     @Test
+    fun `scrolling is remembered and restored when the book reopens`() {
+        seedLibrary()
+        val viewModel = EstanteViewModel(application)
+        viewModel.openBook(bookId)
+        await { viewModel.page != null }
+
+        viewModel.reportReadingPosition(0.42f)
+        // The position is held in memory immediately, so a resume from the same
+        // run does not wait for the file.
+        assertEquals(0.42f, viewModel.library.get(bookId)!!.chapterOffset)
+
+        // Leaving the reader writes it, and the next open resumes on that spot.
+        viewModel.closeReader()
+        val saved = JsonLibraryStore(storage.libraryFile).load()
+        assertEquals(0.42f, saved.get(bookId)!!.chapterOffset)
+
+        viewModel.openBook(bookId)
+        await { viewModel.page != null }
+        assertEquals(0.42f, viewModel.page!!.chapterOffset)
+        viewModel.closeReader()
+    }
+
+    @Test
+    fun `changing chapters clears the position in the one left behind`() {
+        seedLibrary()
+        val viewModel = EstanteViewModel(application)
+        viewModel.openBook(bookId)
+        await { viewModel.page != null }
+
+        viewModel.reportReadingPosition(0.9f)
+        viewModel.goToChapter(1)
+
+        val saved = assertNotNull(viewModel.library.get(bookId))
+        assertEquals(1, saved.currentPage)
+        assertEquals(0f, saved.chapterOffset)
+        viewModel.closeReader()
+    }
+
+    @Test
     fun `a missing file reports an error instead of crashing`() {
         JsonLibraryStore(storage.libraryFile).save(
             Library(

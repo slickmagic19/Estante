@@ -40,6 +40,10 @@ pub struct ReaderSession {
     /// The file the session was opened from. PDF pages are rendered from this
     /// path on demand rather than all at once.
     pub source_path: String,
+    /// How far into the current chapter the reader sits, as a fraction of the
+    /// chapter's scrollable height. The view reports it as the reader scrolls
+    /// and uses it to reopen on the same spot.
+    pub chapter_offset: f32,
 }
 
 impl ReaderSession {
@@ -94,6 +98,8 @@ impl ReaderSession {
             }
         }
         let mut session = Self::from_book(entry.id, book, entry.current_page);
+        // Resume on the exact spot left inside that chapter, not its first line.
+        session.set_chapter_offset(entry.chapter_offset);
         session.format = detected.format;
         session.detected_by = detected.source;
         session.source_path = entry.file_path.clone();
@@ -127,6 +133,7 @@ impl ReaderSession {
             format: BookFormat::Epub,
             detected_by: DetectionSource::Extension,
             source_path: String::new(),
+            chapter_offset: 0.0,
         }
     }
 
@@ -200,8 +207,20 @@ impl ReaderSession {
             false
         } else {
             self.chapter = next;
+            // A new chapter starts at its first line; the old position belonged
+            // to the chapter we just left.
+            self.chapter_offset = 0.0;
             true
         }
+    }
+
+    /// Record how far into the current chapter the reader has scrolled.
+    pub fn set_chapter_offset(&mut self, offset: f32) {
+        self.chapter_offset = if offset.is_nan() {
+            0.0
+        } else {
+            offset.clamp(0.0, 1.0)
+        };
     }
 
     pub fn next(&mut self) -> bool {
@@ -250,6 +269,24 @@ mod tests {
                 .map(|i| Chapter::text(format!("Chapter {}", i + 1), vec![Paragraph::new(format!("Body {}", i + 1))]))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn a_new_chapter_starts_at_its_first_line() {
+        let mut session = ReaderSession::from_book(Uuid::new_v4(), book_with(4), 0);
+        assert_eq!(session.chapter_offset, 0.0);
+        session.set_chapter_offset(0.8);
+        assert!((session.chapter_offset - 0.8).abs() < 1e-6);
+        // Moving on discards the old chapter's position.
+        assert!(session.go_to(2));
+        assert_eq!(session.chapter_offset, 0.0);
+        // Asking for the chapter already open changes nothing either.
+        session.set_chapter_offset(0.5);
+        assert!(!session.go_to(2));
+        assert!((session.chapter_offset - 0.5).abs() < 1e-6);
+        // Out-of-range offsets are clamped.
+        session.set_chapter_offset(5.0);
+        assert_eq!(session.chapter_offset, 1.0);
     }
 
     #[test]
@@ -360,6 +397,26 @@ mod tests {
             .iter()
             .any(|chapter| chapter.image.is_some());
         assert!(all.contains("Hello PDF") || has_page_image);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_real_epub_reopens_where_it_was_left() {
+        use crate::epub_reader::tests::write_test_epub;
+
+        let path = std::env::temp_dir().join("estante_resume_offset.epub");
+        write_test_epub(&path);
+        let mut entry = BookEntry::new(
+            "Resumed",
+            "Someone",
+            "EPUB",
+            path.to_string_lossy().to_string(),
+        );
+        assert_eq!(ReaderSession::open(&entry).unwrap().chapter_offset, 0.0);
+
+        entry.set_chapter_offset(0.35);
+        let resumed = ReaderSession::open(&entry).expect("open generated epub");
+        assert!((resumed.chapter_offset - 0.35).abs() < 1e-6);
         let _ = std::fs::remove_file(&path);
     }
 

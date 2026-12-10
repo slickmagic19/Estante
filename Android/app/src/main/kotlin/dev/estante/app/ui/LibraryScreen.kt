@@ -5,12 +5,16 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -38,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -54,10 +59,17 @@ import dev.estante.core.library.SortMode
 import dev.estante.core.library.continueReading
 import dev.estante.core.library.filteredBooks
 
+/** Width below which the shelf header stacks its actions under the heading. */
+const val LIBRARY_HEADER_INLINE_MIN_DP: Int = 340
+
+/** Width below which the continue-reading card stacks its resume action. */
+const val CONTINUE_INLINE_MIN_DP: Int = 300
+
 /**
  * The shelf: continue-reading hero, search, shelf filters, sort and the cover
  * grid. Every action is a callback so the screen stays a pure function of state.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LibraryScreen(
     library: Library,
@@ -97,11 +109,13 @@ fun LibraryScreen(
     ) {
         item(span = { GridItemSpan(maxLineSpan) }) {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Column(Modifier.weight(1f)) {
+                val fontScale = LocalDensity.current.fontScale
+                BoxWithConstraints {
+                    val actions: @Composable () -> Unit = {
+                        GhostButton("Get books", onClick = onGetBooks)
+                        AccentButton("Add books", icon = true, onClick = onImport)
+                    }
+                    val heading: @Composable () -> Unit = {
                         Text(
                             text = "Your library",
                             style = MaterialTheme.typography.headlineLarge,
@@ -113,8 +127,20 @@ fun LibraryScreen(
                             color = colors.textSecondary,
                         )
                     }
-                    GhostButton("Get books", onClick = onGetBooks)
-                    AccentButton("Add books", icon = true, onClick = onImport)
+                    if (maxWidth < LIBRARY_HEADER_INLINE_MIN_DP.dp * fontScale) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column { heading() }
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { actions() }
+                        }
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) { heading() }
+                            actions()
+                        }
+                    }
                 }
 
                 if (error != null) {
@@ -131,7 +157,10 @@ fun LibraryScreen(
                         onQueryChange = { query = it },
                         placeholder = "Search by title or author…",
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         for (option in LibraryFilter.all()) {
                             ShelfChip(
                                 label = option.label,
@@ -318,10 +347,12 @@ fun BookCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ContinueCard(book: BookEntry, onOpen: () -> Unit) {
     val colors = LocalEstanteColors.current
-    Row(
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
@@ -329,38 +360,55 @@ fun ContinueCard(book: BookEntry, onOpen: () -> Unit) {
             .border(1.dp, colors.border, RoundedCornerShape(14.dp))
             .clickable(onClick = onOpen)
             .padding(12.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        CoverArt(
-            title = book.title,
-            coverPath = book.coverPath,
-            modifier = Modifier.size(width = 62.dp, height = 92.dp),
-        )
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                "Continue reading",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.textSecondary,
-            )
-            Text(
-                book.title,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.titleLarge,
-                color = colors.textPrimary,
-            )
-            Text(book.author, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+        val stackAction = maxWidth < CONTINUE_INLINE_MIN_DP.dp * fontScale
+        val details: @Composable (Modifier) -> Unit = { modifier ->
             Row(
+                modifier = modifier,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                ProgressBar(progress = book.progress, modifier = Modifier.weight(1f))
-                Text("${book.progressPercent()}% complete", fontSize = 11.sp, color = colors.textSecondary)
+                CoverArt(
+                    title = book.title,
+                    coverPath = book.coverPath,
+                    modifier = Modifier.size(width = 62.dp, height = 92.dp),
+                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "Continue reading",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textSecondary,
+                    )
+                    Text(
+                        book.title,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.textPrimary,
+                    )
+                    Text(book.author, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                    FlowRow(
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ProgressBar(progress = book.progress, modifier = Modifier.weight(1f))
+                        Text("${book.progressPercent()}% complete", fontSize = 11.sp, color = colors.textSecondary)
+                    }
+                }
+                if (!stackAction) {
+                    AccentButton("Resume", onClick = onOpen)
+                }
             }
         }
-        AccentButton("Resume", onClick = onOpen)
+        if (stackAction) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                details(Modifier.fillMaxWidth())
+                AccentButton("Resume", modifier = Modifier.fillMaxWidth(), onClick = onOpen)
+            }
+        } else {
+            details(Modifier.fillMaxWidth())
+        }
     }
 }
 
@@ -392,7 +440,7 @@ fun SearchField(query: String, onQueryChange: (String) -> Unit, placeholder: Str
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(colors.surface)
             .border(1.dp, colors.border, RoundedCornerShape(10.dp))
@@ -433,11 +481,11 @@ fun AccentButton(
     val colors = LocalEstanteColors.current
     Row(
         modifier = modifier
-            .height(36.dp)
+            .heightIn(min = 36.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(if (enabled) colors.accent else colors.neutral)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -464,11 +512,11 @@ fun GhostButton(label: String, modifier: Modifier = Modifier, onClick: () -> Uni
     val colors = LocalEstanteColors.current
     Box(
         modifier = modifier
-            .height(36.dp)
+            .heightIn(min = 36.dp)
             .clip(RoundedCornerShape(999.dp))
             .border(1.dp, colors.border, RoundedCornerShape(999.dp))
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(label, fontSize = 13.sp, color = colors.textPrimary, maxLines = 1)

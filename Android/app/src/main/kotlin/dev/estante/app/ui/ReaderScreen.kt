@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -40,6 +42,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +66,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import dev.estante.core.config.LineSpacing
 import dev.estante.core.config.ReaderFont
 import dev.estante.core.config.ReaderSettings
@@ -71,6 +76,7 @@ import dev.estante.core.config.ReaderWidth
 import dev.estante.core.text.ChapterImage
 import dev.estante.core.text.Paragraph
 import dev.estante.core.text.ParagraphStyle
+import kotlin.math.roundToInt
 
 /**
  * The reading surface: a top bar, the chapter itself, a footer for navigation,
@@ -82,6 +88,7 @@ fun ReaderScreen(
     settings: ReaderSettings,
     onSettingsChange: (ReaderSettings) -> Unit,
     onChapterChange: (Int) -> Unit,
+    onPositionChange: (Float) -> Unit = {},
     onClose: () -> Unit,
 ) {
     val colors = ReaderColors.forTheme(settings.theme)
@@ -96,8 +103,31 @@ fun ReaderScreen(
         showSettings = false
     }
 
-    LaunchedEffect(page.index) {
+    // A chapter opens on the spot recorded for it, so reopening a book lands on
+    // the same line instead of the top. Reporting the position back only starts
+    // once that jump has landed: the empty list reports 0 before it.
+    LaunchedEffect(page.index, page.chapterOffset) {
         listState.scrollToItem(0)
+        if (page.chapterOffset > 0f) {
+            val info = snapshotFlow { listState.layoutInfo }.first { layout ->
+                layout.totalItemsCount > 0 && layout.visibleItemsInfo.isNotEmpty() &&
+                    layout.visibleItemsInfo.first().size > 0
+            }
+            val item = info.visibleItemsInfo.first()
+            val viewport = info.viewportEndOffset - info.viewportStartOffset
+            val scrollable = (item.size - viewport).coerceAtLeast(0)
+            if (scrollable > 0) {
+                listState.scrollToItem(
+                    index = 0,
+                    scrollOffset = (page.chapterOffset.coerceIn(0f, 1f) * scrollable).roundToInt(),
+                )
+            }
+        }
+        // Report how far down the chapter the reader scrolls, so the position
+        // survives leaving the book.
+        snapshotFlow { listState.readingFraction() }
+            .distinctUntilChanged()
+            .collect { fraction -> onPositionChange(fraction) }
     }
 
     Box(
@@ -200,6 +230,22 @@ fun ReaderScreen(
     }
 }
 
+/**
+ * How far down the chapter the reader sits, as a fraction of the distance the
+ * chapter can scroll.
+ *
+ * A chapter is one lazy item, so the list's own scroll offset inside that item
+ * is the chapter's position; the range it moves through is the item's height
+ * less the height of the window showing it.
+ */
+internal fun LazyListState.readingFraction(): Float {
+    val item = layoutInfo.visibleItemsInfo.firstOrNull { it.index == 0 } ?: return 0f
+    val viewport = layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset
+    val scrollable = item.size - viewport
+    if (scrollable <= 0) return 0f
+    return (firstVisibleItemScrollOffset.toFloat() / scrollable).coerceIn(0f, 1f)
+}
+
 @Composable
 private fun ReaderTopBar(
     page: ReaderPage,
@@ -246,7 +292,7 @@ private fun ReaderTopBar(
         }
         Box(
             modifier = Modifier
-                .height(32.dp)
+                .heightIn(min = 32.dp)
                 .widthIn(min = 32.dp)
                 .clip(RoundedCornerShape(999.dp))
                 .background(if (settingsOpen) colors.hover else Color.Transparent)
@@ -745,12 +791,12 @@ private fun SettingsField(label: String, colors: ReaderColors, content: @Composa
 private fun StepButton(description: String, label: String, colors: ReaderColors, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .height(32.dp)
+            .heightIn(min = 32.dp)
             .clip(RoundedCornerShape(999.dp))
             .border(1.dp, colors.border, RoundedCornerShape(999.dp))
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = description }
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.text)
@@ -777,10 +823,11 @@ private fun ReaderSegments(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(32.dp)
+                    .heightIn(min = 32.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(if (active) colors.surface else Color.Transparent)
-                    .clickable(role = Role.Tab) { onSelect(index) },
+                    .clickable(role = Role.Tab) { onSelect(index) }
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(

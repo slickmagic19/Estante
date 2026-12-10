@@ -9,7 +9,7 @@ reading surface for EPUB and PDF.
 ## Features
 
 - **Library** — a responsive grid of book covers with reading progress, favorites, and a full-width *Read / Continue* action on every card.
-- **Continue reading** — jump straight back into the last book you opened; progress is tracked automatically.
+- **Continue reading** — jump straight back into the last book you opened. Estante remembers the chapter *and* the spot inside it, so a book reopens on the line you left rather than the top of the chapter, and the position is kept as you scroll.
 - **Shelves & filters** — All, Reading, Finished, and Favorites views, with sorting by Recent, Title, or Author.
 - **Updates in-app** — Settings → Check for updates asks GitHub for the newest release and installs it: the desktop unpacks the portable zip beside the running exe and restarts, the Android build downloads the APK and hands it to the system installer.
 - **Multi-format reader** — EPUB, MOBI/AZW3, FB2, PDF, and plain text, with byte-level format detection (renamed or extensionless files still open). The Android port shows PDFs as zoomable page images, rasterised lazily.

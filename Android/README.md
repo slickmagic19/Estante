@@ -18,7 +18,9 @@ application.
   books that have none; the shelf fills in covers for books imported earlier.
 - **Library** — a cover grid with reading progress, favorites, format badges,
   and a full-width *Read / Continue* action on every card.
-- **Continue reading** — the shelf opens with the book you are in the middle of.
+- **Continue reading** — the shelf opens with the book you are in the middle of,
+  and the reader resumes on the exact spot inside the chapter you stopped at,
+  not the top of the chapter.
 - **Shelves & sorting** — All, Reading, Finished and Favorites, sorted by
   Recent, Title or Author.
 - **Multi-format reader** — EPUB, FB2, MOBI, AZW3/KF8 (PalmDOC), PDF and plain
@@ -29,8 +31,8 @@ application.
   page in memory at a time. A PDF keeps its own typography rather than being
   reflowed.
 - **Reader controls** — Sepia / Light / Dark page themes, serif or sans type,
-  text size, line spacing, page width and justification. Progress is recorded
-  as you change chapters.
+  text size, line spacing, page width and justification. Progress is recorded as
+  you change chapters and scroll, so the place inside a chapter is remembered.
 - **Updates in-app** — Settings → Check for updates asks GitHub for the newest
   release, downloads the APK and hands it to Android's installer, so a new build
   is one tap away without a store.

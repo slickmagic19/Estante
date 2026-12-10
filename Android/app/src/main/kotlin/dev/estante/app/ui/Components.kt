@@ -7,11 +7,15 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,6 +43,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -291,7 +296,11 @@ fun SearchSkeletons(
     }
 }
 
+/** The narrowest a segment may get before the control wraps onto another line. */
+const val SEGMENT_MIN_WIDTH_DP: Int = 46
+
 /** A segmented control, matching the desktop's shelf and settings pickers. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SegmentedRow(
     options: List<String>,
@@ -301,35 +310,77 @@ fun SegmentedRow(
     contentDescription: String? = null,
 ) {
     val colors = LocalEstanteColors.current
-    Row(
+    val fontScale = LocalDensity.current.fontScale
+    // Options share the width evenly while their labels fit. Seven file types on
+    // a small phone, or any picker at a doubled font size, would otherwise
+    // ellipsize every label, so there the pills wrap onto extra lines instead of
+    // scrolling out of the window.
+    BoxWithConstraints(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
             .background(colors.neutral)
             .padding(2.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        options.forEachIndexed { index, option ->
-            val active = index == selectedIndex
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(34.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (active) colors.surface else Color.Transparent)
-                    .clickable(role = Role.Tab) { onSelect(index) }
-                    .semantics { selected = active },
-                contentAlignment = Alignment.Center,
+        val wraps = maxWidth < SEGMENT_MIN_WIDTH_DP.dp * fontScale * options.size
+        val segment = @Composable { index: Int, option: String, segmentModifier: Modifier ->
+            SegmentPill(
+                label = option,
+                active = index == selectedIndex,
+                colors = colors,
+                modifier = segmentModifier,
+                onClick = { onSelect(index) },
+            )
+        }
+        if (wraps) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Text(
-                    text = option,
-                    color = if (active) colors.textPrimary else colors.textSecondary,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                options.forEachIndexed { index, option -> segment(index, option, Modifier) }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                options.forEachIndexed { index, option ->
+                    segment(index, option, Modifier.weight(1f))
+                }
             }
         }
+    }
+}
+
+/** One option in a [SegmentedRow]. */
+@Composable
+private fun SegmentPill(
+    label: String,
+    active: Boolean,
+    colors: EstanteColors,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            // A minimum rather than a fixed height: the pill grows with the
+            // system font size instead of clipping its label.
+            .heightIn(min = 34.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (active) colors.surface else Color.Transparent)
+            .clickable(role = Role.Tab, onClick = onClick)
+            .semantics { selected = active }
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (active) colors.textPrimary else colors.textSecondary,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            fontSize = 13.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

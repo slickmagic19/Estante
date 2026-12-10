@@ -66,6 +66,39 @@ class ReaderSessionTest {
     }
 
     @Test
+    fun `a new chapter starts at its first line`() {
+        val session = ReaderSession.fromBook("id", bookWith(4), 0)
+        assertEquals(0f, session.chapterOffset)
+
+        session.setChapterOffset(0.8f)
+        assertEquals(0.8f, session.chapterOffset)
+
+        // Moving on discards the chapter we just left.
+        assertTrue(session.next())
+        assertEquals(0f, session.chapterOffset)
+
+        // Asking for the chapter already open leaves the spot alone.
+        session.setChapterOffset(0.5f)
+        assertFalse(session.goTo(1))
+        assertEquals(0.5f, session.chapterOffset)
+
+        // Out-of-range values are clamped.
+        session.setChapterOffset(5f)
+        assertEquals(1f, session.chapterOffset)
+        session.setChapterOffset(-1f)
+        assertEquals(0f, session.chapterOffset)
+    }
+
+    @Test
+    fun `a book reopens where it was left inside the chapter`() {
+        val file = Fixtures.writeEpub(File(Fixtures.tempDir(), "resume.epub"))
+        val entry = entryFor(file).copy(currentPage = 1, chapterOffset = 0.6f)
+        val session = ReaderSession.open(entry)
+        assertEquals(1, session.chapter)
+        assertEquals(0.6f, session.chapterOffset)
+    }
+
+    @Test
     fun `navigation stops at the edges`() {
         val session = ReaderSession.fromBook("id", bookWith(3), 0)
         assertFalse(session.canGoPrev())

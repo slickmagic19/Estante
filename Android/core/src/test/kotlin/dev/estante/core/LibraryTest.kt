@@ -138,6 +138,37 @@ class LibraryTest {
     }
 
     @Test
+    fun `recording progress keeps the spot inside the chapter`() {
+        val entry = book("Book")
+        val updated = Library().add(entry).recordProgress(entry.id, 2, 5, offset = 0.75f)
+        val saved = requireNotNull(updated.get(entry.id))
+        assertEquals(2, saved.currentPage)
+        assertEquals(0.75f, saved.chapterOffset)
+
+        // Out-of-range offsets are clamped into the chapter.
+        val clamped = updated.recordProgress(entry.id, 1, 5, offset = 4f)
+        assertEquals(1f, clamped.get(entry.id)!!.chapterOffset)
+        val negative = updated.recordProgress(entry.id, 1, 5, offset = -2f)
+        assertEquals(0f, negative.get(entry.id)!!.chapterOffset)
+
+        // A book with no chapters forgets the position.
+        val empty = updated.recordProgress(entry.id, 0, 0, offset = 0.5f)
+        assertEquals(0f, empty.get(entry.id)!!.chapterOffset)
+    }
+
+    @Test
+    fun `a saved library without an offset still loads`() {
+        val json = """
+            {"books":[{"id":"b1","title":"Old","format":"EPUB","filePath":"/b.epub",
+            "progress":0.5,"pageCount":10,"currentPage":4}]}
+        """.trimIndent()
+        val library = dev.estante.core.EstanteJson.instance.decodeFromString<Library>(json)
+        val saved = requireNotNull(library.get("b1"))
+        assertEquals(4, saved.currentPage)
+        assertEquals(0f, saved.chapterOffset)
+    }
+
+    @Test
     fun `favorites toggle both ways`() {
         val entry = book("Book")
         val (favorited, on) = Library().add(entry).toggleFavorite(entry.id)

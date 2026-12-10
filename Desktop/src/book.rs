@@ -19,6 +19,11 @@ pub struct BookEntry {
     pub tags: Vec<String>,
     pub page_count: usize,
     pub current_page: usize,
+    /// How far into `current_page` the reader had scrolled, as a fraction of
+    /// the chapter's scrollable height. Reopening the book lands on this spot
+    /// rather than at the chapter's first line.
+    #[serde(default)]
+    pub chapter_offset: f32,
 }
 
 impl BookEntry {
@@ -42,7 +47,17 @@ impl BookEntry {
             tags: Vec::new(),
             page_count: 0,
             current_page: 0,
+            chapter_offset: 0.0,
         }
+    }
+
+    /// Where in the current chapter the reader sat, clamped to 0.0..=1.0.
+    pub fn set_chapter_offset(&mut self, offset: f32) {
+        self.chapter_offset = if offset.is_nan() {
+            0.0
+        } else {
+            offset.clamp(0.0, 1.0)
+        };
     }
 
     /// Clamp progress into 0.0..=1.0 and keep `current_page` consistent.
@@ -75,6 +90,32 @@ mod tests {
         b.set_progress(-0.5, 100);
         assert_eq!(b.progress, 0.0);
         assert_eq!(b.current_page, 0);
+    }
+
+    #[test]
+    fn the_chapter_offset_is_clamped() {
+        let mut b = BookEntry::new("T", "A", "EPUB", "x.epub");
+        assert_eq!(b.chapter_offset, 0.0);
+        b.set_chapter_offset(0.42);
+        assert!((b.chapter_offset - 0.42).abs() < 1e-6);
+        b.set_chapter_offset(-3.0);
+        assert_eq!(b.chapter_offset, 0.0);
+        b.set_chapter_offset(9.5);
+        assert_eq!(b.chapter_offset, 1.0);
+        b.set_chapter_offset(f32::NAN);
+        assert_eq!(b.chapter_offset, 0.0);
+    }
+
+    #[test]
+    fn a_library_without_an_offset_still_loads() {
+        // library.json written before the offset existed.
+        let json = r#"{"id":"00000000-0000-0000-0000-000000000000","title":"T","author":"A",
+            "format":"EPUB","file_path":"x.epub","cover_path":null,
+            "added_at":"2026-01-01T00:00:00+08:00","last_read_at":null,
+            "progress":0.5,"favorite":false,"tags":[],"page_count":10,"current_page":4}"#;
+        let book: BookEntry = serde_json::from_str(json).expect("old entry loads");
+        assert_eq!(book.current_page, 4);
+        assert_eq!(book.chapter_offset, 0.0);
     }
 
     #[test]

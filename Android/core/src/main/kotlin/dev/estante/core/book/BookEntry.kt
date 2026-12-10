@@ -24,6 +24,12 @@ data class BookEntry(
     val tags: List<String> = emptyList(),
     val pageCount: Int = 0,
     val currentPage: Int = 0,
+    /**
+     * How far into [currentPage] the reader had scrolled, as a fraction of the
+     * chapter's scrollable height. Reopening the book lands on this spot rather
+     * than at the chapter's first line.
+     */
+    val chapterOffset: Float = 0f,
 ) {
     /** Clamp progress into 0.0..=1.0 and keep `currentPage` consistent. */
     fun withProgress(progress: Float, pageCount: Int): BookEntry {

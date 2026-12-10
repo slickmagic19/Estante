@@ -49,6 +49,14 @@ class ReaderSession private constructor(
     var chapter: Int = chapter
         private set
 
+    /**
+     * How far into the current chapter the reader sits, as a fraction of that
+     * chapter's scrollable height. The screen reports it as the reader scrolls
+     * and uses it to reopen on the same spot.
+     */
+    var chapterOffset: Float = 0f
+        private set
+
     /** The width PDF pages are rasterised at. */
     val pdfRenderWidth: Int = PDF_RENDER_WIDTH
 
@@ -151,6 +159,8 @@ class ReaderSession private constructor(
                 usesPageImages = needsImages,
             )
             session.goTo(entry.currentPage)
+            // Resume on the exact spot left inside that chapter, not its first line.
+            session.setChapterOffset(entry.chapterOffset)
 
             // Rasterising PDF pages is slow, so render only the page the reader
             // is about to show; the rest are rendered on navigation.
@@ -236,8 +246,16 @@ class ReaderSession private constructor(
         val next = index.coerceIn(0, total - 1)
         if (next == chapter) return false
         chapter = next
+        // A new chapter starts at its first line; the previous position belonged
+        // to the chapter we just left.
+        chapterOffset = 0f
         ensureCurrentPageImage()
         return true
+    }
+
+    /** Record how far into the current chapter the reader has scrolled. */
+    fun setChapterOffset(fraction: Float) {
+        chapterOffset = if (fraction.isNaN()) 0f else fraction.coerceIn(0f, 1f)
     }
 
     fun next(): Boolean = goTo(chapter + 1)

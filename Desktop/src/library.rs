@@ -161,7 +161,22 @@ impl Library {
     }
 
     /// Record which chapter was reached and refresh the resume position.
+    ///
+    /// `offset` is how far into that chapter the reader had scrolled, as a
+    /// fraction of the chapter's scrollable height, so reopening the book lands
+    /// on the same spot instead of the chapter's first line.
     pub fn record_progress(&mut self, id: Uuid, chapter: usize, total: usize) -> bool {
+        self.record_position(id, chapter, total, 0.0)
+    }
+
+    /// Record the chapter and the position inside it.
+    pub fn record_position(
+        &mut self,
+        id: Uuid,
+        chapter: usize,
+        total: usize,
+        offset: f32,
+    ) -> bool {
         let Some(book) = self.get_mut(id) else {
             return false;
         };
@@ -169,13 +184,26 @@ impl Library {
         if total == 0 {
             book.progress = 0.0;
             book.current_page = 0;
+            book.set_chapter_offset(0.0);
         } else {
             let chapter = chapter.min(total - 1);
             book.progress = ((chapter + 1) as f32 / total as f32).clamp(0.0, 1.0);
             book.current_page = chapter;
+            book.set_chapter_offset(offset);
         }
         book.last_read_at = Some(Local::now());
         true
+    }
+
+    /// Remember the position inside the current chapter without touching the
+    /// chapter or the progress reading. Returns whether anything changed.
+    pub fn record_chapter_offset(&mut self, id: Uuid, offset: f32) -> bool {
+        let Some(book) = self.get_mut(id) else {
+            return false;
+        };
+        let before = book.chapter_offset;
+        book.set_chapter_offset(offset);
+        book.chapter_offset != before
     }
 
     pub fn toggle_favorite(&mut self, id: Uuid) -> bool {
@@ -341,6 +369,31 @@ let a = BookEntry::new("A", "X", "EPUB", "/tmp/a.epub");
         assert_eq!(lib.get(id).unwrap().current_page, 4);
         assert_eq!(lib.get(id).unwrap().progress, 1.0);
         assert!(!lib.record_progress(Uuid::new_v4(), 0, 5));
+    }
+
+    #[test]
+    fn progress_keeps_the_position_inside_the_chapter() {
+        let mut lib = Library::default();
+        let book = BookEntry::new("Book", "A", "EPUB", "/tmp/b.epub");
+        let id = book.id;
+        lib.add(book);
+
+        assert!(lib.record_position(id, 2, 5, 0.75));
+        let saved = lib.get(id).unwrap();
+        assert_eq!(saved.current_page, 2);
+        assert_eq!(saved.page_count, 5);
+        assert!((saved.chapter_offset - 0.75).abs() < 1e-6);
+
+        // Out-of-range offsets are clamped, an empty book forgets its position.
+        assert!(lib.record_position(id, 1, 5, 4.0));
+        assert_eq!(lib.get(id).unwrap().chapter_offset, 1.0);
+        assert!(lib.record_position(id, 0, 0, 0.5));
+        assert_eq!(lib.get(id).unwrap().chapter_offset, 0.0);
+
+        // Adjusting only the offset leaves the chapter alone.
+        assert!(lib.record_chapter_offset(id, 0.3));
+        assert_eq!(lib.get(id).unwrap().current_page, 0);
+        assert!(!lib.record_chapter_offset(id, 0.3));
     }
 
     #[test]

@@ -21,6 +21,8 @@ data class ReaderPage(
     val images: List<ChapterImage>,
     val pageImage: ByteArray?,
     val percent: Int,
+    /** Where in the chapter the reader last sat, as a fraction of its height. */
+    val chapterOffset: Float = 0f,
 ) {
     val total: Int get() = chapterTitles.size
 
@@ -44,6 +46,7 @@ data class ReaderPage(
                 images = chapter?.images.orEmpty(),
                 pageImage = chapter?.image?.bytes,
                 percent = session.progressPercent(),
+                chapterOffset = session.chapterOffset,
             )
         }
     }

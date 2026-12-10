@@ -327,6 +327,10 @@ pub fn App() -> Element {
     let mut toasts = use_signal(Vec::<Toast>::new);
     let downloads = use_signal(Vec::<DownloadTask>::new);
 
+    // Scrolling the reader updates the saved position; one listener covers
+    // every book opened for the rest of the run.
+    use_hook(move || watch_reader_scroll(library, reader));
+
     // Sign in once: restore the session saved by a previous launch, or quietly
     // use the saved credentials when there is no session yet.
     use_hook(move || {
@@ -673,19 +677,24 @@ fn open_book_in_reader(
         let opened = tokio::task::spawn_blocking(move || ReaderSession::open(&entry)).await;
         match opened {
             Ok(Ok(session)) => {
+                let resumed_at = session.chapter_offset;
                 {
                     let mut lib = library.write();
-                    lib.record_progress(entry_id, session.chapter, session.total());
+                    lib.record_position(
+                        entry_id,
+                        session.chapter,
+                        session.total(),
+                        resumed_at,
+                    );
                     lib.save();
                 }
                 reader.set(Some(session));
                 toc_open.set(false);
                 view.set(View::Reader);
                 open_error.set(None);
-                // Give the new reading surface keyboard focus so ←/→ work immediately.
-                let _ = document::eval(
-                    "setTimeout(() => document.getElementById('reader-root')?.focus(), 30)",
-                );
+                // Reopen on the line the reader left off at, then give the new
+                // reading surface keyboard focus so ←/→ work immediately.
+                focus_reader_root(resumed_at);
             }
             Ok(Err(error)) => {
                 let message = error.to_string();
@@ -2742,15 +2751,79 @@ fn settings_view(
 
 // ---- Reader ----
 
-fn focus_reader_root() {
+/// The script that moves the reader's scroller to `offset`, a fraction of the
+/// distance the chapter can scroll.
+///
+/// The scroller is re-created whenever the chapter changes, so the jump is also
+/// retried shortly after in case the new one is not laid out yet.
+fn reader_scroll_script(offset: f32) -> String {
+    let offset = if offset.is_nan() { 0.0 } else { offset.clamp(0.0, 1.0) };
+    format!(
+        "const place = () => {{\n\
+           const scroller = document.getElementById('reader-scroll');\n\
+           if (!scroller) return false;\n\
+           const range = scroller.scrollHeight - scroller.clientHeight;\n\
+           scroller.scrollTop = range > 0 ? range * {offset} : 0;\n\
+           return true;\n\
+         }};\n\
+         if (!place()) setTimeout(place, 40);\n\
+         setTimeout(place, 120);"
+    )
+}
+
+/// Put the reader back on the spot it was left at. `offset` is a fraction of
+/// the chapter's scrollable height, so the same value lands correctly whatever
+/// the window size or text size.
+fn restore_reader_scroll(offset: f32) {
+    let _ = document::eval(&reader_scroll_script(offset));
+}
+
+fn focus_reader_root(offset: f32) {
+    restore_reader_scroll(offset);
     let _ = document::eval(
         "setTimeout(() => {\
-           const scroller = document.getElementById('reader-scroll');\
-           if (scroller) scroller.scrollTop = 0;\
            document.getElementById('reader-root')?.focus();\
            document.querySelector('.reader-toc .toc-item.current')?.scrollIntoView({ block: 'nearest' });\
          }, 0)",
     );
+}
+
+/// Watch the reader's scroll container and report how far down the chapter it
+/// has moved, so the position survives closing the book. One listener serves
+/// every book opened afterwards.
+fn watch_reader_scroll(mut library: Signal<Library>, mut reader: Signal<Option<ReaderSession>>) {
+    spawn(async move {
+        let mut eval = document::eval(
+            "if (!window.__estanteScrollWatch) {\
+               window.__estanteScrollWatch = true;\
+               document.addEventListener('scroll', (event) => {\
+                 const scroller = event.target;\
+                 if (!scroller || scroller.id !== 'reader-scroll') return;\
+                 const range = scroller.scrollHeight - scroller.clientHeight;\
+                 const fraction = range > 0 ? scroller.scrollTop / range : 0;\
+                 dioxus.send(Math.min(1, Math.max(0, fraction)));\
+               }, true);\
+             }\
+            await new Promise(() => {});",
+        );
+        let mut last_saved = std::time::Instant::now();
+        while let Ok(fraction) = eval.recv::<f64>().await {
+            let fraction = fraction as f32;
+            // The open book is the only one a scroll can belong to.
+            let open = reader.peek().as_ref().map(|s| s.book_id);
+            let Some(book_id) = open else {
+                continue;
+            };
+            if let Some(session) = reader.write().as_mut() {
+                session.set_chapter_offset(fraction);
+            }
+            let changed = library.write().record_chapter_offset(book_id, fraction);
+            if changed && last_saved.elapsed().as_millis() >= 700 {
+                library.read().save();
+                last_saved = std::time::Instant::now();
+            }
+        }
+    });
 }
 
 fn focus_current_toc_item() {
@@ -2858,6 +2931,14 @@ fn reader_view(
     let chapter_word = if total == 1 { "chapter" } else { "chapters" };
 
     let mut close = move || {
+        // The scroll watcher throttles its writes, so flush the spot the reader
+        // is leaving on before the session goes away.
+        let leaving = reader.read().as_ref().map(|s| (s.book_id, s.chapter_offset));
+        if let Some((book_id, offset)) = leaving {
+            let mut lib = library.write();
+            lib.record_chapter_offset(book_id, offset);
+            lib.save();
+        }
         reader.set(None);
         view.set(View::Library);
         toc_open.set(false);
@@ -2893,22 +2974,34 @@ fn reader_view(
                     // PDF pages are rendered lazily; load the page we just moved
                     // to instead of rasterising the whole document up front.
                     let _ = session.ensure_current_page_image();
-                    changed = Some((session.book_id, session.chapter, session.total()));
+                    changed = Some((
+                        session.book_id,
+                        session.chapter,
+                        session.total(),
+                        session.chapter_offset,
+                    ));
                 }
             }
         }
-        if let Some((id, chapter, total)) = changed {
-            let mut lib = library.write();
-            lib.record_progress(id, chapter, total);
-            lib.save();
-            drop(lib);
-        }
+        // Where the reader ends up: the top of a new chapter, or the spot it is
+        // already on when the chapter did not change (tapping the current entry
+        // in Contents must not throw the position away).
+        let landed = match changed {
+            Some((id, chapter, total, offset)) => {
+                let mut lib = library.write();
+                lib.record_position(id, chapter, total, offset);
+                lib.save();
+                drop(lib);
+                offset
+            }
+            None => reader.read().as_ref().map_or(0.0, |s| s.chapter_offset),
+        };
         // Also close when the chosen chapter is already open, so tapping the
         // current entry in Contents dismisses the drawer as expected.
         toc_open.set(false);
         settings_open.set(false);
         // Keep arrows working after the drawer (and its focused item) closes.
-        focus_reader_root();
+        focus_reader_root(landed);
     };
 
     let mut select_chapter = move |index: usize| navigate(index);
@@ -3451,6 +3544,24 @@ mod tests {
             }
         );
         assert_eq!(download_summary(stats), "1 downloading · 1 failed · 1 finished");
+    }
+
+    #[test]
+    fn the_scroll_script_is_valid_javascript() {
+        let script = reader_scroll_script(0.42);
+        // A Rust float suffix here would be a JavaScript syntax error.
+        assert!(script.contains("range * 0.42 "), "script was: {script}");
+        assert!(!script.contains("0.42f"));
+        assert!(script.contains("scroller.scrollTop"));
+        assert!(script.contains("reader-scroll"));
+        // An unfilled format placeholder would be a syntax error in the page.
+        assert!(!script.contains("{offset}"));
+        assert!(!script.contains("{{"));
+
+        // Out-of-range and nonsense values are pulled back into the chapter.
+        assert!(reader_scroll_script(4.0).contains("range * 1 "));
+        assert!(reader_scroll_script(-2.0).contains("range * 0 "));
+        assert!(reader_scroll_script(f32::NAN).contains("range * 0 "));
     }
 
     #[test]

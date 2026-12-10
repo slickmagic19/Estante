@@ -5,11 +5,15 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
@@ -36,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +51,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.estante.core.zlib.SearchBook
+
+/** Width below which a search result stacks its action under the cover and title. */
+const val RESULT_ROW_INLINE_MIN_DP: Int = 300
 
 /**
  * Search a Z-Library mirror and download straight into the library.
@@ -265,11 +273,11 @@ private fun LanguagePicker(
     Box {
         Row(
             modifier = Modifier
-                .height(34.dp)
+                .heightIn(min = 34.dp)
                 .clip(RoundedCornerShape(999.dp))
                 .background(colors.neutral)
                 .clickable(role = Role.DropdownList) { open = true }
-                .padding(horizontal = 12.dp)
+                .padding(horizontal = 12.dp, vertical = 6.dp)
                 .testTag("language-filter"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -391,11 +399,11 @@ private fun LabeledField(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(40.dp)
+                .heightIn(min = 40.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(colors.background)
                 .border(1.dp, colors.border, RoundedCornerShape(8.dp))
-                .padding(horizontal = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
             BasicTextField(
@@ -416,6 +424,7 @@ private fun LabeledField(
  * One book: its preferred format, a picker when the mirror offers more than
  * one, and either Download or Open when the shelf already has it.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ResultRow(
     loadCover: suspend (String) -> ByteArray?,
@@ -429,7 +438,8 @@ private fun ResultRow(
     val current = group.formats.getOrNull(selected) ?: group.preferred
     val percent = download?.percent ?: 0
 
-    Row(
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .widthIn(max = 760.dp)
@@ -438,57 +448,116 @@ private fun ResultRow(
             .border(1.dp, colors.border, RoundedCornerShape(12.dp))
             .padding(10.dp)
             .testTag("result-${group.title}"),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        RemoteCover(
-            url = group.cover,
-            title = group.title,
-            load = loadCover,
-            modifier = Modifier.size(width = 44.dp, height = 64.dp),
-        )
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                group.title,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.textPrimary,
-            )
-            Text(group.author, fontSize = 12.sp, color = colors.textSecondary, maxLines = 1)
-            Text(
-                listOf(current.extension.uppercase(), current.size, current.year)
-                    .filter { it.isNotBlank() }
-                    .joinToString(" · "),
-                fontSize = 11.sp,
-                color = colors.textSecondary,
-            )
-            if (group.bookId != null) {
-                Text("In your library", fontSize = 11.sp, color = colors.textSuccess)
-            }
-            if (group.formats.size > 1) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    group.formats.forEachIndexed { index, format ->
-                        FormatChip(
-                            label = format.extension.uppercase(),
-                            active = index == selected,
-                            colors = colors,
-                            modifier = Modifier.testTag("format-${group.key}-${format.extension}"),
-                        ) { selected = index }
+        val stacked = maxWidth < RESULT_ROW_INLINE_MIN_DP.dp * fontScale
+        val body: @Composable (Modifier) -> Unit = { modifier ->
+            Row(
+                modifier = modifier,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RemoteCover(
+                    url = group.cover,
+                    title = group.title,
+                    load = loadCover,
+                    modifier = Modifier.size(width = 44.dp, height = 64.dp),
+                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        group.title,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textPrimary,
+                    )
+                    Text(group.author, fontSize = 12.sp, color = colors.textSecondary, maxLines = 1)
+                    Text(
+                        listOf(current.extension.uppercase(), current.size, current.year)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" · "),
+                        fontSize = 11.sp,
+                        color = colors.textSecondary,
+                    )
+                    if (group.bookId != null) {
+                        Text("In your library", fontSize = 11.sp, color = colors.textSuccess)
                     }
+                    if (group.formats.size > 1) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            group.formats.forEachIndexed { index, format ->
+                                FormatChip(
+                                    label = format.extension.uppercase(),
+                                    active = index == selected,
+                                    colors = colors,
+                                    modifier = Modifier.testTag("format-${group.key}-${format.extension}"),
+                                ) { selected = index }
+                            }
+                        }
+                    }
+                }
+                if (!stacked) {
+                    ResultRowAction(
+                        percent = percent,
+                        download = download,
+                        bookId = group.bookId,
+                        onDownload = { onDownload(current) },
+                        onOpenBook = onOpenBook,
+                    )
                 }
             }
         }
-        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (download != null) {
-                Text("${percent}%", fontSize = 11.sp, color = colors.textSecondary)
-                ProgressBar(progress = percent / 100f, modifier = Modifier.widthIn(min = 64.dp))
-            } else if (group.bookId != null) {
-                AccentButton("Open") { group.bookId?.let(onOpenBook) }
+        if (stacked) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                body(Modifier.fillMaxWidth())
+                ResultRowAction(
+                    percent = percent,
+                    download = download,
+                    bookId = group.bookId,
+                    stacked = true,
+                    onDownload = { onDownload(current) },
+                    onOpenBook = onOpenBook,
+                )
+            }
+        } else {
+            body(Modifier.fillMaxWidth())
+        }
+    }
+}
+
+/** The trailing control on a result row: progress, Open, or Download. */
+@Composable
+private fun ResultRowAction(
+    percent: Int,
+    download: DownloadTask?,
+    bookId: String?,
+    stacked: Boolean = false,
+    onDownload: () -> Unit,
+    onOpenBook: (String) -> Unit,
+) {
+    val colors = LocalEstanteColors.current
+    val fill = if (stacked) Modifier.fillMaxWidth() else Modifier
+    when {
+        download != null -> {
+            if (stacked) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ProgressBar(progress = percent / 100f, modifier = Modifier.weight(1f))
+                    Text("${percent}%", fontSize = 11.sp, color = colors.textSecondary)
+                }
             } else {
-                GhostButton("Download") { onDownload(current) }
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("${percent}%", fontSize = 11.sp, color = colors.textSecondary)
+                    ProgressBar(progress = percent / 100f, modifier = Modifier.widthIn(min = 64.dp))
+                }
             }
         }
+        bookId != null -> AccentButton("Open", modifier = fill) { onOpenBook(bookId) }
+        else -> GhostButton("Download", modifier = fill) { onDownload() }
     }
 }
 

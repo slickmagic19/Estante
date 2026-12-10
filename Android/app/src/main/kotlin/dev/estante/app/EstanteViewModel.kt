@@ -37,9 +37,14 @@ import dev.estante.core.zlib.SearchBook
 import dev.estante.core.zlib.SearchOptions
 import dev.estante.core.zlib.ZlibClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+
+/** How long the library file waits after a scroll before it is written. */
+private const val LIBRARY_SAVE_DELAY_MS = 700L
 
 enum class Screen { Library, Search, Downloads, Settings }
 
@@ -158,7 +163,12 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                 onSuccess = { opened ->
                     session = opened
                     page = ReaderPage.of(opened)
-                    library = library.recordProgress(entry.id, opened.chapter, opened.total())
+                    library = library.recordProgress(
+                        opened.bookId,
+                        opened.chapter,
+                        opened.total(),
+                        opened.chapterOffset,
+                    )
                     persistLibrary()
                     config = config.copy(lastBookId = entry.id)
                     configStore.save(config)
@@ -174,9 +184,56 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
 
     fun goToChapter(index: Int) {
         val current = session ?: return
+        recordReadingPosition()
         if (!current.goTo(index)) return
         page = ReaderPage.of(current)
-        library = library.recordProgress(current.bookId, current.chapter, current.total())
+        library = library.recordProgress(
+            current.bookId,
+            current.chapter,
+            current.total(),
+            current.chapterOffset,
+        )
+        persistLibrary()
+    }
+
+    /**
+     * Remember how far into the chapter the reader has scrolled.
+     *
+     * The library in memory is kept current on every move; the file is written
+     * once scrolling settles, so a scroll gesture does not become dozens of
+     * disk writes.
+     */
+    fun reportReadingPosition(fraction: Float) {
+        val current = session ?: return
+        current.setChapterOffset(fraction)
+        if (sessionReadingFraction == fraction) return
+        sessionReadingFraction = fraction
+        library = library.recordProgress(
+            current.bookId,
+            current.chapter,
+            current.total(),
+            current.chapterOffset,
+        )
+        saveJob?.cancel()
+        saveJob = viewModelScope.launch {
+            delay(LIBRARY_SAVE_DELAY_MS)
+            persistLibrary()
+        }
+    }
+
+    private var sessionReadingFraction: Float = 0f
+    private var saveJob: Job? = null
+
+    /** Write the current reading position now; used when the reader closes. */
+    private fun recordReadingPosition() {
+        saveJob?.cancel()
+        val current = session ?: return
+        library = library.recordProgress(
+            current.bookId,
+            current.chapter,
+            current.total(),
+            current.chapterOffset,
+        )
         persistLibrary()
     }
 
@@ -191,6 +248,8 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun closeReader() {
+        recordReadingPosition()
+        sessionReadingFraction = 0f
         session = null
         page = null
         screen = Screen.Library
